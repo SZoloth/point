@@ -8,7 +8,7 @@ public struct Routes {
     public init(store: Store) { self.store = store }
 
     struct Pending: Encodable { let count: Int; let annotations: [Annotation] }
-    struct NewSession: Decodable { let url: String; let projectId: String? }
+    struct NewSession: Decodable { let url: String; let projectId: String?; let pageKey: String? }
     struct Patch: Decodable {
         let comment: String?
         let status: Annotation.Status?
@@ -40,7 +40,7 @@ public struct Routes {
                 return .json(try store.listSessions())
             case ("POST", 1, "sessions"):
                 let body = try JSON.decoder.decode(NewSession.self, from: req.body)
-                return .json(try store.createSession(url: body.url, projectId: body.projectId), status: 201)
+                return .json(try store.createSession(url: body.url, projectId: body.projectId, pageKey: body.pageKey), status: 201)
             case ("GET", 2, "sessions"):
                 return .json(try store.session(p[1]))
             case ("GET", 3, "sessions") where p[2] == "pending":

@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var store: Store!
     private var server: HTTPServer?
     private var serverError: String?
+    private var serverAdvice = "Quit whatever else is using it, then reopen Point."
     private let mode = AnnotateMode()
     private var board: PinBoard!
     private var editor: FloatingPanel?
@@ -19,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The draft the open editor belongs to. Save and Cancel do nothing once it has moved on,
     /// so a key press reaching the editor while it fades out can't act twice.
     private var editorDraft: String?
+    /// The open draft, while its picture is still attached and unsaved. Once the note saves, the picture belongs to it.
+    private var draftShot: Annotation?
     private var hotKeys: [HotKey] = []
     private var timer: Timer?
     private var toast: FloatingPanel?
@@ -57,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         PinState.shared.onPinHover = { [weak self] in self?.mode.clearHover() }
         mode.onExit = { [weak self] in
             guard let self else { return }
+            discardDraftShot()
             closeEditor()
             toolbar.hide()
             board.showAll = false
@@ -95,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             welcome.warnings.append("Another app already uses ⌥⇧A, so the shortcut won't start Point. Start from this window or the menu bar icon.")
         }
         if let serverError {
-            welcome.warnings.append("\(serverError), so agents can't reach Point. Quit whatever else is using it, then reopen Point.")
+            welcome.warnings.append("\(serverError), so agents can't reach Point. \(serverAdvice)")
         }
 
         _ = store.subscribe { [weak self] _ in Task { @MainActor in self?.refresh() } }
@@ -221,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return CGRect(x: panel.frame.minX + r.minX, y: Geometry.primaryHeight - panel.frame.maxY + r.minY, width: r.width, height: r.height)
     }
 
-    /// Clicking the practice button opens the real editor, but the note stays on this Mac:
+    /// Clicking the practice button opens the real editor, but Point does not save the note:
     /// the onboarding window shows what an agent would have received.
     private func practicePick(at point: CGPoint) {
         mode.suspend()
@@ -229,7 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let view = NoteEditor(
             title: OnboardingModel.practiceTitle,
             source: OnboardingModel.practiceSource,
-            details: ["Practice: this note stays on your Mac"],
+            details: ["Practice: Point doesn't save or send this note"],
             onSave: { [weak self] text in
                 guard let self, editorDraft == Self.practiceDraft else { return }
                 closeEditor()
@@ -305,18 +309,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let port = server?.port ?? 4848
         let env = port == 4848 ? "" : "-e POINT_URL=http://127.0.0.1:\(port) "
         // User scope, so every Claude Code session can reach Point, not just the project it was added from.
-        return "claude mcp add --scope user point \(env)-- \"\(path)\" mcp"
+        return "claude mcp add --scope user point \(env)-- \(Shell.quote(path)) mcp"
     }
 
     private func startServer() {
         let port = UInt16(ProcessInfo.processInfo.environment["POINT_PORT"] ?? "") ?? 4848
-        let s = HTTPServer(store: store, port: port)
-        s.onAgent = { [weak self] name in
-            Task { @MainActor in self?.onboarding.agentName = name }
-        }
         do {
+            let s = try HTTPServer(store: store, port: port)
+            s.onAgent = { [weak self] name in
+                Task { @MainActor in self?.onboarding.agentName = name }
+            }
             try s.start()
             server = s
+        } catch let failure as AccessToken.Failure {
+            serverError = "Point's token file \(failure.summary)"
+            serverAdvice = "\(failure.advice) Then reopen Point."
+            log("server not started: \(failure)")
         } catch {
             serverError = "Port \(port) is already in use"
         }
@@ -388,22 +396,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 title: title,
                 source: draft.sourceFile.map { URL(fileURLWithPath: $0).lastPathComponent },
                 details: details,
+                screenshot: draft.native?.screenshot,
                 onSave: { [weak self] text in
                     guard let self, editorDraft == draft.id else { return }
                     var a = draft
                     a.comment = text
+                    if draftShot == nil { a.native?.screenshot = nil }
                     save(a)
                 },
                 onCancel: { [weak self] in
                     guard let self, editorDraft == draft.id else { return }
-                    if let shot = draft.native?.screenshot { try? FileManager.default.removeItem(atPath: shot) }
+                    discardDraftShot()
                     closeEditor()
                     mode.resume()
                     board.refresh()
+                },
+                onRemoveScreenshot: { [weak self] in
+                    guard let self, editorDraft == draft.id else { return }
+                    discardDraftShot()
                 })
             toolbar.reveal()
             board.revealThread()
+            discardDraftShot()
             closeEditor()
+            draftShot = draft.native?.screenshot == nil ? nil : draft
             markerNumber.value = ((try? store.open().count) ?? 0) + 1
             showMarker(at: point)
             let panel = FloatingPanel(content: view, size: CGSize(width: 300, height: 160))
@@ -428,6 +444,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         marker = p
     }
 
+    /// Deletes the open draft's picture, through the same checks that guard a saved note's. Used when the draft
+    /// is cancelled or abandoned (pointing stops), or the picture is taken off.
+    private func discardDraftShot() {
+        if let draft = draftShot { Store.removeScreenshot(of: draft) }
+        draftShot = nil
+    }
+
     private func closeEditor() {
         editor?.dismiss()
         editor = nil
@@ -438,12 +461,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func save(_ a: Annotation) {
         do {
-            let session = try store.session(forURL: a.url ?? "app://unknown")
+            let session = try store.session(forURL: a.url ?? "app://unknown", pageKey: a.native?.pageKey)
             try store.add(a, to: session.id)
         } catch {
             showToast("Couldn't save the note: \(error)")
             return
         }
+        draftShot = nil
         closeEditor()
         mode.resume()
         refresh()

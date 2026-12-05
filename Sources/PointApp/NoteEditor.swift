@@ -7,13 +7,30 @@ struct NoteEditor: View {
     let title: String
     let source: String?
     let details: [String]
+    /// The picture taken when you clicked, shown small so you can see what would be attached.
+    var screenshot: String?
     var onSave: (String) -> Void
     var onCancel: () -> Void
+    /// Called after the picture is deleted; the note is then saved without it.
+    var onRemoveScreenshot: () -> Void = {}
 
+    @State private var thumbnail: NSImage?
     @State private var text = ""
     @State private var showDetails = false
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(title: String, source: String?, details: [String], screenshot: String? = nil,
+         onSave: @escaping (String) -> Void, onCancel: @escaping () -> Void, onRemoveScreenshot: @escaping () -> Void = {}) {
+        self.title = title
+        self.source = source
+        self.details = details
+        self.screenshot = screenshot
+        self.onSave = onSave
+        self.onCancel = onCancel
+        self.onRemoveScreenshot = onRemoveScreenshot
+        _thumbnail = State(initialValue: screenshot.flatMap { NSImage(contentsOfFile: $0) })
+    }
 
     private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -29,6 +46,10 @@ struct NoteEditor: View {
                     .foregroundStyle(.tertiary)
                     .textSelection(.enabled)
                     .transition(Theme.rise(-4, reduceMotion: reduceMotion))
+                }
+                if let thumbnail {
+                    picture(thumbnail)
+                        .transition(Theme.rise(-4, reduceMotion: reduceMotion))
                 }
                 TextField("What should change?", text: $text, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -52,6 +73,7 @@ struct NoteEditor: View {
         }
         .frame(width: 300)
         .animation(Theme.quick, value: showDetails)
+        .animation(Theme.quick, value: thumbnail != nil)
         .onAppear { focused = true }
     }
 
@@ -73,6 +95,34 @@ struct NoteEditor: View {
         }
         .buttonStyle(PressableStyle(pressedScale: 0.98))
         .help(showDetails ? "Hide element details" : "Show element details")
+    }
+
+    /// The attached picture with a way to take it off, in case it caught something that isn't part of the note.
+    private func picture(_ image: NSImage) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous)
+        return Image(nsImage: image)
+            .resizable()
+            .scaledToFit()
+            .frame(height: 44)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    thumbnail = nil
+                    onRemoveScreenshot()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 7, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 14, height: 14)
+                        .background(.black.opacity(0.65), in: .circle)
+                        .padding(3)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("Remove picture")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func save() {

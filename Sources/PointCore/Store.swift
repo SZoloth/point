@@ -29,13 +29,45 @@ public final class Store: @unchecked Sendable {
 
     public static var defaultPath: String {
         if let p = ProcessInfo.processInfo.environment["POINT_STORE"] { return p }
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".point")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = directory()
+        Private.restrictDirectory(dir)
         return dir.appendingPathComponent("store.db").path
     }
 
+    /// The folder holding the store and its token: `~/.point`, or the folder of `POINT_STORE`.
+    public static func directory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let p = environment["POINT_STORE"] { return URL(fileURLWithPath: p).deletingLastPathComponent() }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".point")
+    }
+
+    /// Where the token for the store at `storePath` lives: `~/.point/token` for the default store, and
+    /// `<store file>.token` for any other, so an unrelated file named `token` beside a custom store is never touched.
+    public static func tokenFile(storePath: String) -> URL {
+        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".point")
+        let isDefault = URL(fileURLWithPath: storePath).standardizedFileURL.path == home.appendingPathComponent("store.db").path
+        return isDefault ? home.appendingPathComponent(AccessToken.fileName) : URL(fileURLWithPath: storePath + ".token")
+    }
+
+    /// The token file a client on this Mac should read (follows `POINT_STORE`). Touches nothing on disk.
+    public static func tokenFile(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".point/store.db").path
+        return tokenFile(storePath: environment["POINT_STORE"] ?? home)
+    }
+
+    public let path: String
+    /// Where this store's token lives, or nil for an in-memory store.
+    public var tokenFile: URL? { path == ":memory:" ? nil : Self.tokenFile(storePath: path) }
+    /// The folder the database lives in, or nil for an in-memory store.
+    public var directory: URL? { path == ":memory:" ? nil : URL(fileURLWithPath: path).deletingLastPathComponent() }
+
     /// Pass ":memory:" for tests.
     public init(path: String = Store.defaultPath) throws {
+        self.path = path
+        if path != ":memory:" {
+            // Create the file owner-only before SQLite does, so the WAL and shared-memory files it makes inherit that.
+            Darwin.close(Darwin.open(path, O_WRONLY | O_CREAT, 0o600))
+            Private.restrictFile(path)
+        }
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
             throw StoreError.sqlite("cannot open \(path)")
         }
@@ -50,14 +82,15 @@ public final class Store: @unchecked Sendable {
         try? exec("ALTER TABLE events ADD COLUMN created REAL NOT NULL DEFAULT 0")
         // Events written before timestamps were recorded count as new, so the first prune keeps them.
         try exec("UPDATE events SET created = unixepoch() WHERE created = 0")
+        if path != ":memory:" { for suffix in ["", "-wal", "-shm"] { Private.restrictFile(path + suffix) } }
     }
 
     deinit { sqlite3_close(db) }
 
     // MARK: Sessions
 
-    public func createSession(url: String, projectId: String? = nil) throws -> Session {
-        let s = Session(url: url, projectId: projectId)
+    public func createSession(url: String, projectId: String? = nil, pageKey: String? = nil) throws -> Session {
+        let s = Session(url: url, projectId: projectId, pageKey: pageKey)
         try transaction {
             try run("INSERT INTO sessions (id, url, json) VALUES (?, ?, ?)", s.id, s.url, encode(s))
             try appendEvent(.sessionCreated, sessionId: s.id, payload: .session(s))
@@ -66,11 +99,11 @@ public final class Store: @unchecked Sendable {
     }
 
     /// The active session for a URL, created on first use. The native app keys sessions by app and window.
-    public func session(forURL url: String) throws -> Session {
+    public func session(forURL url: String, pageKey: String? = nil) throws -> Session {
         try transaction {
             let existing = try query("SELECT json FROM sessions WHERE url = ? ORDER BY rowid DESC", url).map { try decode(Session.self, $0) }
-            if let active = existing.first(where: { $0.status == .active }) { return active }
-            let s = Session(url: url)
+            if let active = existing.first(where: { $0.status == .active && $0.pageKey == pageKey }) { return active }
+            let s = Session(url: url, pageKey: pageKey)
             try run("INSERT INTO sessions (id, url, json) VALUES (?, ?, ?)", s.id, s.url, encode(s))
             try appendEvent(.sessionCreated, sessionId: s.id, payload: .session(s))
             return s
@@ -163,7 +196,7 @@ public final class Store: @unchecked Sendable {
             guard let row = try query("SELECT json FROM annotations WHERE id = ?", id).first else { throw StoreError.notFound(id) }
             let a = try decode(Annotation.self, row)
             try run("DELETE FROM annotations WHERE id = ?", id)
-            try appendEvent(.annotationDeleted, sessionId: a.sessionId ?? "", payload: .annotation(a))
+            try appendEvent(.annotationDeleted, sessionId: a.sessionId ?? "", payload: .deleted(DeletedNote(id: a.id)), page: a.url.flatMap(URL.init(string:)))
             return a
         }
         Self.removeScreenshot(of: a)
@@ -178,13 +211,16 @@ public final class Store: @unchecked Sendable {
     /// ~/.point/shots, unless POINT_SHOTS names another folder (test runs, so they stay out of the real one).
     /// Every process that touches screenshots (app, MCP, CLI) reads the same variable.
     static func screenshotDirectory(override: String?, create: Bool = true) -> URL {
-        let dir = override.map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".point/shots")
-        if create { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".point")
+        let dir = override.map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent("shots")
+        if create {
+            if override == nil { Private.restrictDirectory(home) }
+            Private.restrictDirectory(dir)
+        }
         return dir.resolvingSymlinksInPath()
     }
 
-    static func removeScreenshot(of a: Annotation) {
+    public static func removeScreenshot(of a: Annotation) {
         guard let path = a.native?.screenshot else { return }
         let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
         guard file.lastPathComponent == "\(a.id).png", file.deletingLastPathComponent().path == screenshotDirectory.path,
@@ -267,10 +303,11 @@ public final class Store: @unchecked Sendable {
 
     // MARK: SQLite plumbing (callers hold the lock)
 
-    private func appendEvent(_ type: Event.Kind, sessionId: String, payload: Event.Payload) throws {
+    /// `page` is only used to route a deletion to streams filtered by domain; just its host and port are kept.
+    private func appendEvent(_ type: Event.Kind, sessionId: String, payload: Event.Payload, page: URL? = nil) throws {
         try run("INSERT INTO events (session_id, created, json) VALUES (?, ?, '')", sessionId, Date().timeIntervalSince1970)
         let seq = Int(sqlite3_last_insert_rowid(db))
-        let event = Event(type: type, timestamp: ISO8601DateFormatter().string(from: Date()), sessionId: sessionId, sequence: seq, payload: payload)
+        let event = Event(type: type, timestamp: ISO8601DateFormatter().string(from: Date()), sessionId: sessionId, sequence: seq, payload: payload, host: page?.host, port: page?.port)
         try run("UPDATE events SET json = ? WHERE seq = ?", encode(event), seq)
         unpublished.append(event)
     }

@@ -247,19 +247,20 @@ func sample(_ comment: String = "Button is misaligned") -> Annotation {
     }
 
     @Test func admitsOnlyLocalJSONRequests() {
-        let server = HTTPServer(store: try! Store(path: ":memory:"))
+        let server = try! HTTPServer(store: try! Store(path: ":memory:"))
         func req(_ method: String, _ headers: [String: String]) -> HTTPRequest {
             HTTPRequest(method: method, path: "/sessions", query: [:], headers: headers, body: Data())
         }
         let local = ["host": "127.0.0.1:4848", "content-type": "application/json"]
         #expect(server.admit(req("POST", local)) == nil)
+        #expect(server.admit(req("POST", local.merging(["origin": "http://localhost:3000"]) { $1 }))?.0 == 403)
         #expect(server.admit(req("POST", local.merging(["origin": "https://evil.example.com"]) { $1 }))?.0 == 403)
         #expect(server.admit(req("POST", ["host": "127.0.0.1:4848", "content-type": "text/plain"]))?.0 == 415)
         #expect(server.admit(req("GET", ["host": "rebind.example.com:4848"]))?.0 == 403)
     }
 
     @Test func agentHelloReachesTheApp() {
-        let server = HTTPServer(store: try! Store(path: ":memory:"))
+        let server = try! HTTPServer(store: try! Store(path: ":memory:"))
         final class Seen: @unchecked Sendable { var names: [String] = [] }
         let seen = Seen()
         server.onAgent = { seen.names.append($0) }
@@ -273,16 +274,17 @@ func sample(_ comment: String = "Button is misaligned") -> Annotation {
         #expect(seen.names == ["claude-code", "an agent"])
     }
 
-    @Test func corsAllowsOnlyLocalOrigins() {
-        #expect(HTTPServer.isLocalOrigin("http://localhost:3000"))
-        #expect(HTTPServer.isLocalOrigin("http://app.localhost:5173"))
-        #expect(!HTTPServer.isLocalOrigin("https://evil.example.com"))
+    @Test func corsAllowsNoOriginUnlessListed() {
+        #expect(!HTTPServer.isAllowedOrigin("http://localhost:3000", allowed: nil))
+        #expect(!HTTPServer.isAllowedOrigin("https://evil.example.com", allowed: "http://localhost:3000"))
+        #expect(HTTPServer.isAllowedOrigin("http://localhost:3000", allowed: "http://localhost:3000"))
     }
 }
 
 @Suite struct MCPTests {
     func reply(_ line: String) -> [String: Any] {
-        let server = MCPServer(client: PointClient(baseURL: URL(string: "http://127.0.0.1:1")!), output: { _ in })
+        let server = MCPServer(client: PointClient(baseURL: URL(string: "http://127.0.0.1:1")!, token: "t"), output: { _ in })
+        _ = server.handle(line: #"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#)
         guard let out = server.handle(line: line) else { return [:] }
         return try! JSONSerialization.jsonObject(with: Data(out.utf8)) as! [String: Any]
     }

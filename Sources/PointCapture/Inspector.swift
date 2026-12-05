@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CryptoKit
 import PointCore
 
 /// Everything Point learns about one on-screen element from the accessibility API.
@@ -150,8 +151,10 @@ public enum Inspector {
 
         let source = chain.reversed().lazy.compactMap { string($0, kAXIdentifierAttribute).flatMap(SourceTag.parse) }.first
         let webArea = chain.last { string($0, kAXRoleAttribute) == "AXWebArea" }
-        let pageURL = webArea.flatMap { (value($0, kAXURLAttribute) as? URL)?.absoluteString }
+        let rawURL = webArea.flatMap { (value($0, kAXURLAttribute) as? URL)?.absoluteString }
             ?? chain.first.flatMap { (value($0, kAXDocumentAttribute) as? String) }
+        let pageURL = rawURL.map(sanitizedURL)
+        n.pageKey = rawURL.flatMap(pageKey)
         let url = pageURL ?? "app://\(n.bundleId ?? n.appName)/\((n.windowTitle ?? "window").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "window")"
         if let shown = n.identifier, SourceTag.parse(shown) != nil { n.identifier = SourceTag.stripped(shown) }
 
@@ -224,7 +227,7 @@ public enum Inspector {
     static func nearbyText(_ e: AXUIElement) -> String? {
         var texts: [String] = []
         func collect(_ x: AXUIElement, depth: Int) {
-            guard depth < 4, texts.count < 8 else { return }
+            guard depth < 4, texts.count < 8, !isSecure(x) else { return }
             if let s = stringValue(x) ?? string(x, kAXTitleAttribute) ?? string(x, kAXDescriptionAttribute) {
                 let t = String(s.prefix(80))
                 if !texts.contains(where: { $0.hasPrefix(t) || t.hasPrefix($0) }) { texts.append(t) }
@@ -272,7 +275,40 @@ public enum Inspector {
         return t.isEmpty ? nil : t
     }
 
+    /// A password box, or anything the app calls secure. Its value is never read, and neither is anything nested in it.
+    public static func isSecure(role: String?, subrole: String?, roleDescription: String?) -> Bool {
+        [role, subrole, roleDescription].contains { $0?.lowercased().contains("secure") == true }
+    }
+
+    static func isSecure(_ e: AXUIElement) -> Bool {
+        isSecure(role: string(e, kAXRoleAttribute), subrole: string(e, kAXSubroleAttribute), roleDescription: string(e, kAXRoleDescriptionAttribute))
+    }
+
+    /// A web address without what can carry a secret: the query, any user:password, and the fragment,
+    /// except a route fragment like `#/billing` (minus its own query), so pages of a hash-routed site stay apart.
+    /// Pages that differ only by query keep separate sessions through `pageKey`.
+    public static func sanitizedURL(_ raw: String) -> String {
+        guard var parts = URLComponents(string: raw), let scheme = parts.scheme, scheme != "app" else { return raw }
+        let fragment = parts.fragment
+        parts.query = nil
+        parts.fragment = nil
+        if let fragment, fragment.hasPrefix("/") || fragment.hasPrefix("!/") {
+            parts.fragment = String(fragment.prefix { $0 != "?" })
+        }
+        parts.user = nil
+        parts.password = nil
+        return parts.string ?? raw
+    }
+
+    /// SHA-256 (hex) of the full address, only when `sanitizedURL` removed something from it.
+    /// It keeps pages that differ only by query in separate sessions without storing the query.
+    public static func pageKey(_ raw: String) -> String? {
+        guard sanitizedURL(raw) != raw else { return nil }
+        return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     static func stringValue(_ e: AXUIElement) -> String? {
+        guard !isSecure(e) else { return nil }
         if let s = string(e, kAXValueAttribute) { return s }
         if let a = value(e, kAXValueAttribute) as? NSAttributedString, !a.string.isEmpty { return a.string }
         return nil

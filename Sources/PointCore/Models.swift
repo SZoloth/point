@@ -127,6 +127,9 @@ public struct NativeContext: Codable, Sendable, Equatable {
     /// PNG of the element with some margin, when screen capture is allowed.
     public var screenshot: String?
     public var framework: String?
+    /// SHA-256 of the page's full address when Point stripped something from it, so notes on pages that
+    /// differ only by query stay in separate sessions. Only the hash is kept, never the query.
+    public var pageKey: String?
 
     public init(appName: String, role: String) {
         self.appName = appName
@@ -157,10 +160,13 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     public var createdAt: String
     public var updatedAt: String?
     public var projectId: String?
+    /// Separates sessions whose stored addresses are equal because a query was stripped. See `NativeContext.pageKey`.
+    public var pageKey: String?
 
     public enum Status: String, Codable, Sendable { case active, approved, closed }
 
-    public init(url: String, projectId: String? = nil) {
+    public init(url: String, projectId: String? = nil, pageKey: String? = nil) {
+        self.pageKey = pageKey
         self.id = "ses_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
         self.url = url
         self.status = .active
@@ -192,6 +198,11 @@ public struct SessionWithAnnotations: Codable, Sendable {
     enum Keys: String, CodingKey { case annotations }
 }
 
+public struct DeletedNote: Codable, Sendable, Equatable {
+    public var id: String
+    public init(id: String) { self.id = id }
+}
+
 public struct Event: Codable, Sendable {
     public enum Kind: String, Codable, Sendable {
         case annotationCreated = "annotation.created"
@@ -208,24 +219,31 @@ public struct Event: Codable, Sendable {
     public var sessionId: String
     public var sequence: Int
     public var payload: Payload
+    /// Where a deleted note's page was, so streams filtered by domain still carry the deletion.
+    public var host: String?
+    public var port: Int?
 
     public enum Payload: Codable, Sendable {
         case annotation(Annotation)
         case session(Session)
         case message(ThreadMessage)
+        /// A deleted note: its id only, so the deletion event itself holds none of the note's text.
+        case deleted(DeletedNote)
 
         public func encode(to encoder: Encoder) throws {
             switch self {
             case .annotation(let a): try a.encode(to: encoder)
             case .session(let s): try s.encode(to: encoder)
             case .message(let m): try m.encode(to: encoder)
+            case .deleted(let d): try d.encode(to: encoder)
             }
         }
 
         public init(from decoder: Decoder) throws {
             if let a = try? Annotation(from: decoder) { self = .annotation(a); return }
             if let m = try? ThreadMessage(from: decoder) { self = .message(m); return }
-            self = .session(try Session(from: decoder))
+            if let s = try? Session(from: decoder) { self = .session(s); return }
+            self = .deleted(try DeletedNote(from: decoder))
         }
     }
 }
