@@ -1,13 +1,13 @@
-"""Can a fresh agent find the code behind a Tack note?
+"""Can a fresh agent find the code behind a Point note?
 
-Pins 20 seeded UI bugs in the running TackDemo app through the real capture path (`tack pin`),
+Pins 20 seeded UI bugs in the running PointDemo app through the real capture path (`point pin`),
 then asks a fresh `claude -p` agent, given only the note text and the demo source, for the file:line
 of the view. Runs two conditions:
 
-  tagged    the demo uses TackSource, so notes carry `Source: file:line`
-  untagged  identifiers and `.tack()` calls stripped from notes and code: an app without the package
+  tagged    the demo uses PointSource, so notes carry `Source: file:line`
+  untagged  identifiers and `.point()` calls stripped from notes and code: an app without the package
 
-Usage: python3 scripts/eval/run_eval.py   (needs TackDemo running and a Tack server at TACK_URL)
+Usage: python3 scripts/eval/run_eval.py   (needs PointDemo running and a Point server at POINT_URL)
 """
 import concurrent.futures as cf
 import json
@@ -21,10 +21,10 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-DEMO = ROOT / "Examples/TackDemo"
-TACK = ROOT / ".build/debug/tack"
-FIND = os.environ.get("TACK_FIND")  # helper that prints the centre of an element by identifier prefix
-OUT = pathlib.Path(os.environ.get("TACK_EVAL_OUT", ROOT / "scripts/eval/results"))
+DEMO = ROOT / "Examples/PointDemo"
+POINT = ROOT / ".build/debug/point"
+FIND = os.environ.get("POINT_FIND")  # helper that prints the centre of an element by identifier prefix
+OUT = pathlib.Path(os.environ.get("POINT_EVAL_OUT", ROOT / "scripts/eval/results"))
 
 CASES = [
     ("Profile", "name", "The full name field should be marked required"),
@@ -49,7 +49,7 @@ CASES = [
     ("Billing", "billing-save", "There is nothing to save on this page, remove this button"),
 ]
 
-PROMPT = """A teammate pinned this feedback to an element in the running TackDemo macOS app.
+PROMPT = """A teammate pinned this feedback to an element in the running PointDemo macOS app.
 The app's SwiftUI source is in the current directory.
 
 {note}
@@ -63,11 +63,11 @@ def run(cmd, **kw):
 
 
 def truth(ident):
-    """(file, first line, last line) of the view expression that ends in .tack("ident")."""
+    """(file, first line, last line) of the view expression that ends in .point("ident")."""
     for f in sorted(DEMO.glob("*.swift")):
         lines = f.read_text().splitlines()
         for i, line in enumerate(lines, 1):
-            m = re.search(r'\.tack\("([^"]+)"\)', line)
+            m = re.search(r'\.point\("([^"]+)"\)', line)
             if m and (m.group(1) == ident or (m.group(1).startswith("download-") and ident.startswith("download-"))):
                 indent = len(line) - len(line.lstrip())
                 j = i - 1  # walk up through modifier lines, closing braces and nested content
@@ -75,17 +75,17 @@ def truth(ident):
                     j -= 1
                 start = j + 1
                 return f.name, start, i
-    raise SystemExit(f"no .tack(\"{ident}\") in demo")
+    raise SystemExit(f"no .point(\"{ident}\") in demo")
 
 
 def element_center(ident):
-    out = run([FIND, "TackDemo", ident])
+    out = run([FIND, "PointDemo", ident])
     x, y = out.split()
     return int(x), int(y)
 
 
 def show_pane(pane):
-    subprocess.run(["osascript", "-e", 'tell application "System Events" to set frontmost of process "TackDemo" to true'], check=True)
+    subprocess.run(["osascript", "-e", 'tell application "System Events" to set frontmost of process "PointDemo" to true'], check=True)
     x, y = element_center(f"sidebar-{pane}")
     run([str(pathlib.Path(FIND).with_name("drive")), "click", str(x), str(y)])
     time.sleep(0.8)
@@ -99,13 +99,13 @@ def pin_all():
             show_pane(pane)
             current = pane
         x, y = element_center(ident)
-        note = json.loads(run([str(TACK), "pin", "--at", f"{x},{y}", "--comment", comment, "--no-screenshot", "--json"]))
+        note = json.loads(run([str(POINT), "pin", "--at", f"{x},{y}", "--comment", comment, "--no-screenshot", "--json"]))
         notes.append({"pane": pane, "ident": ident, "truth": truth(ident), "note": note})
     return notes
 
 
 def strip_tags(note):
-    """What the same note would look like from an app that doesn't use TackSource."""
+    """What the same note would look like from an app that doesn't use PointSource."""
     n = json.loads(json.dumps(note))
     n.pop("sourceFile", None)
     n.pop("attributes", None)
@@ -121,7 +121,7 @@ def strip_tags(note):
 
 
 def markdown(note):
-    return run([str(TACK), "render"], input=json.dumps([note]))
+    return run([str(POINT), "render"], input=json.dumps([note]))
 
 
 def ask(workdir, note_md):
@@ -174,7 +174,7 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--rescore":
         return rescore(sys.argv[2])
     if not FIND:
-        sys.exit("set TACK_FIND to the element-finder helper (scripts/eval/find.swift, compiled)")
+        sys.exit("set POINT_FIND to the element-finder helper (scripts/eval/find.swift, compiled)")
     OUT.mkdir(parents=True, exist_ok=True)
     notes = pin_all()
     (OUT / "notes.json").write_text(json.dumps(notes, indent=2))
@@ -185,7 +185,7 @@ def main():
         shutil.copytree(DEMO, tagged)
         shutil.copytree(DEMO, untagged)
         for f in untagged.glob("*.swift"):
-            f.write_text(re.sub(r'\.tack\("[^"]*"\)', "", f.read_text()).replace("import TackSource\n", "\n"))
+            f.write_text(re.sub(r'\.point\("[^"]*"\)', "", f.read_text()).replace("import PointSource\n", "\n"))
         results = [
             condition("tagged", notes, tagged, lambda n: n),
             condition("untagged", notes, untagged, strip_tags),

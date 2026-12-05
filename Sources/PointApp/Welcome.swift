@@ -1,0 +1,108 @@
+import AppKit
+import CoreGraphics
+import SwiftUI
+import PointCapture
+
+@MainActor @Observable
+final class WelcomeModel {
+    var accessibility = Inspector.isTrusted
+    var screenRecording = CGPreflightScreenCaptureAccess()
+    var mcpCommand = ""
+    var copied = false
+    /// Problems Point found at launch that would otherwise look like a dead feature.
+    var warnings: [String] = []
+    var onStart: () -> Void = {}
+    var onClose: () -> Void = {}
+
+    func refresh() {
+        accessibility = Inspector.isTrusted
+        screenRecording = CGPreflightScreenCaptureAccess()
+    }
+}
+
+/// Shown on first launch and whenever Point is opened again: the shortcut, what Point is allowed
+/// to do, and the one command that connects an agent. It's also the way in when the menu bar icon is hidden.
+struct WelcomeView: View {
+    @Bindable var model: WelcomeModel
+
+    var body: some View {
+        Surface(padding: 16) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Point").font(.system(size: 17, weight: .semibold))
+                    Text("Click anything on your Mac, say what's wrong, and your coding agent gets the note.")
+                        .font(Theme.body)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 6) {
+                    ForEach(["⌥", "⇧", "A"], id: \.self) { key in
+                        Text(key)
+                            .font(.system(size: 13, weight: .medium, design: .rounded))
+                            .frame(minWidth: 26, minHeight: 26)
+                            .background(.white.opacity(0.10), in: .rect(cornerRadius: 6))
+                    }
+                    Text("starts pointing. Esc stops.").font(Theme.body).foregroundStyle(.secondary).padding(.leading, 4)
+                }
+                ForEach(model.warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(Theme.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                VStack(spacing: 0) {
+                    permission("Accessibility", detail: "To see which element you clicked", granted: model.accessibility) {
+                        Inspector.requestTrust()
+                    }
+                    Divider().opacity(0.5)
+                    permission("Screen Recording", detail: "To attach a picture of it", granted: model.screenRecording) {
+                        _ = CGRequestScreenCaptureAccess()
+                    }
+                }
+                .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Connect Claude Code").font(Theme.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text(model.mcpCommand)
+                            .font(Theme.mono)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        PillButton(title: model.copied ? "Copied" : "Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(model.mcpCommand, forType: .string)
+                            withAnimation(Theme.quick) { model.copied = true }
+                        }
+                    }
+                    .padding(8)
+                    .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius))
+                }
+                HStack {
+                    Spacer()
+                    PillButton(title: "Close", action: model.onClose).keyboardShortcut(.cancelAction)
+                    PillButton(title: "Start pointing", prominent: true, action: model.onStart)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!model.accessibility)
+                }
+            }
+        }
+        .frame(width: 400)
+    }
+
+    private func permission(_ title: String, detail: String, granted: Bool, request: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: granted ? "checkmark.circle.fill" : "circle.dashed")
+                .foregroundStyle(granted ? .green : .secondary)
+                .contentTransition(.symbolEffect(.replace))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(Theme.body)
+                Text(detail).font(Theme.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !granted { PillButton(title: "Allow…", action: request) }
+        }
+        .padding(10)
+        .animation(Theme.quick, value: granted)
+    }
+}

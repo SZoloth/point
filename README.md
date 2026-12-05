@@ -1,18 +1,18 @@
-# Tack
+# Point
 
 Point at anything on your Mac, say what's wrong, and hand it to your coding agent.
 
-Tack is a native macOS menu bar app. Press ⌥⇧A, hover over any element in any app, click it and type a note. Tack records what the element is: its role, label, accessibility identifier, element path, window and app, plus a screenshot. In SwiftUI apps that use the `TackSource` package, it also records the exact file and line that created the view. Your agent reads the notes over MCP, fixes the code, and resolves each note. The pin disappears from your screen when it does.
+Point is a native macOS menu bar app. Press ⌥⇧A, hover over any element in any app, click it and type a note. Point records what the element is: its role, label, accessibility identifier, element path, window and app, plus a screenshot. In SwiftUI apps that use the `PointSource` package, it also records the exact file and line that created the view. Your agent reads the notes over MCP, fixes the code, and resolves each note. The pin disappears from your screen when it does.
 
-It does for native Mac apps what [Agentation](https://www.agentation.com) does for React pages. Notes use Agentation's open [Annotation Format Schema](https://www.agentation.com/schema) (AFS v1.1), and the local server follows Agentation's documented HTTP API, so tools written for that format can read Tack's notes.
+It does for native Mac apps what [Agentation](https://www.agentation.com) does for React pages. Notes use Agentation's open [Annotation Format Schema](https://www.agentation.com/schema) (AFS v1.1), and the local server follows Agentation's documented HTTP API, so tools written for that format can read Point's notes.
 
-## Tack and Agentation side by side
+## Point and Agentation side by side
 
-| | Agentation | Tack |
+| | Agentation | Point |
 |---|---|---|
 | Works in | React web apps you add a component to | Any Mac app, plus web pages in Safari, Chrome and Dia |
 | Finds elements through | The DOM and React fiber tree | The macOS Accessibility API |
-| Source location | React component tree | `file:line` from the `.tack()` modifier in SwiftUI |
+| Source location | React component tree | `file:line` from the `.point()` modifier in SwiftUI |
 | Install in your app | Required | Optional (only for exact source lines) |
 | Agent connection | MCP, HTTP, webhooks | MCP, HTTP, server-sent events |
 
@@ -21,20 +21,21 @@ It does for native Mac apps what [Agentation](https://www.agentation.com) does f
 Requires macOS 15 or later.
 
 ```sh
-git clone https://github.com/SZoloth/tack && cd tack
-scripts/build-app.sh            # builds dist/Tack.app
-open dist/Tack.app
+git clone https://github.com/SZoloth/point && cd point
+scripts/build-app.sh            # builds dist/Point.app
+cp -R dist/Point.app /Applications/
+open /Applications/Point.app
 ```
 
-On first use, macOS asks you to allow Tack under **Privacy & Security › Accessibility**, so it can read elements. It also asks under **Screen & System Audio Recording**, so it can save screenshots.
+The first time Point opens, a setup window shows the shortcut and asks for two permissions: **Accessibility**, so Point can read elements, and **Screen Recording**, so it can save screenshots. Open Point again from Finder or Spotlight to bring the window back; it's also the way in if a full menu bar hides Point's icon.
 
-Connect Claude Code (the menu has **Copy MCP setup command**):
+Connect Claude Code (the setup window has a **Copy** button for this):
 
 ```sh
-claude mcp add tack -- /Applications/Tack.app/Contents/MacOS/tack mcp
+claude mcp add point -- /Applications/Point.app/Contents/MacOS/point mcp
 ```
 
-Any MCP client works the same way: run `tack mcp` as a stdio server.
+Any MCP client works the same way: run `point mcp` as a stdio server.
 
 ## Use it
 
@@ -46,45 +47,47 @@ Any MCP client works the same way: run `tack mcp` as a stdio server.
 | Esc or right-click | Stop annotating |
 | ⌥⇧C | Copy every open note as Markdown |
 
-Saving a note also copies all open notes to the clipboard, ready to paste into a chat. Click a pin to read the agent's replies, answer them, or mark the note resolved.
+While you annotate, a toolbar in the bottom-right corner shows how many notes are open. Its buttons hide the pins, copy the notes as Markdown for pasting into a chat, clear them all (it asks first), and stop annotating. Point never touches your clipboard unless you ask it to.
 
-Then ask your agent: *"Address my Tack notes."*
+Click a pin to read the agent's replies, answer them, mark the note resolved, or reopen it. Replies arrive while the thread is open.
+
+Then ask your agent: *"Address my Point notes."*
 
 ## Note format your agent receives
 
 ```markdown
-## UI feedback: TackDemo “Profile”
+## UI feedback: PointDemo “Profile”
 
 ### 1. AXButton “Upload photo” [fix]
 Feedback: Label should say Choose photo
 Source: /Users/you/Projects/app/ProfileView.swift:19
 Path: AXWindow > AXGroup > AXSplitGroup > AXGroup > AXScrollArea > AXGroup > AXButton#upload
 Identifier: upload
-Screenshot: ~/.tack/shots/ann_62a80390acdf.png
+Screenshot: ~/.point/shots/ann_62a80390acdf.png
 ```
 
-The MCP server has nine tools: `tack_get_all_pending`, `tack_get_pending`, `tack_list_sessions`, `tack_get_session`, `tack_acknowledge`, `tack_reply`, `tack_resolve`, `tack_dismiss` and `tack_watch_annotations`. The last one blocks until you pin something, so an agent can run in a loop and pick up notes as you make them.
+The MCP server has ten tools: `point_get_all_pending`, `point_get_pending`, `point_list_sessions`, `point_get_session`, `point_acknowledge`, `point_reply`, `point_resolve`, `point_dismiss`, `point_get_screenshot` and `point_watch_annotations`. `point_get_screenshot` returns a note's picture as an image, so the agent sees it without reading files. `point_watch_annotations` blocks until you pin something or reply to a note the agent already has, so an agent can run in a loop and pick up notes and answers as you make them.
 
 ## Exact source lines in SwiftUI
 
-Add the `TackSource` library to your app and tag the views you want to point at:
+Add the `PointSource` library to your app and tag the views you want to point at:
 
 ```swift
-import TackSource
+import PointSource
 
 Button("Save") { save() }
-    .tack("save")        // identifier becomes "save@/path/File.swift:42" in debug builds
+    .point("save")        // identifier becomes "save@/path/File.swift:42" in debug builds
 ```
 
-In release builds `.tack("save")` sets a plain `save` identifier and leaves out the path. Without the package, the agent still gets the element's label, role, path, window and screenshot, and usually finds the code by searching for them.
+In release builds `.point("save")` sets a plain `save` identifier and leaves out the path. Without the package, the agent still gets the element's label, role, path, window and screenshot, and usually finds the code by searching for them.
 
 ## Source-finding test results
 
-`scripts/eval/run_eval.py` pins 20 seeded UI bugs in the demo app (`Examples/TackDemo`) through the real capture path. For each one, a fresh Claude Sonnet agent gets only the note text and the source folder and names the file and line of the view.
+`scripts/eval/run_eval.py` pins 20 seeded UI bugs in the demo app (`Examples/PointDemo`) through the real capture path. For each one, a fresh Claude Sonnet agent gets only the note text and the source folder and names the file and line of the view.
 
 | Notes from | Correct file and line |
 |---|---|
-| The demo with `TackSource` tags | 20 of 20 |
+| The demo with `PointSource` tags | 20 of 20 |
 | The same demo with every tag stripped from code and notes | 20 of 20 |
 
 A line counts as correct when it falls inside the view's declaration. On a four-file demo with distinct labels, the agent finds every view from its label, window and role alone, so this test can't show what the source tags add. A larger app with repeated labels and shared components should; that test hasn't been run yet.
@@ -94,18 +97,18 @@ Accessibility coverage varies by app. In a probe of 11 apps (`scripts/ax-probe.s
 ## Command line
 
 ```sh
-tack serve                        # run the server without the app
-tack pin --at 640,320 --comment "Too much padding"
-tack inspect --at 640,320         # what Tack sees at a screen point
-tack pending --detail forensic
-tack resolve ann_123 --summary "Reduced to 12pt"
+point serve                        # run the server without the app
+point pin --at 640,320 --comment "Too much padding"
+point inspect --at 640,320         # what Point sees at a screen point
+point pending --detail forensic
+point resolve ann_123 --summary "Reduced to 12pt"
 ```
 
-Notes live in `~/.tack/store.db` and screenshots in `~/.tack/shots/`. The server listens on `127.0.0.1:4848` only, and accepts browser requests only from localhost origins (add more with `TACK_CORS_ORIGINS`).
+Notes live in `~/.point/store.db` and screenshots in `~/.point/shots/`. The server listens on `127.0.0.1:4848` only, and accepts browser requests only from localhost origins (add more with `POINT_CORS_ORIGINS`).
 
 ## Credits
 
-Tack was written from Agentation's public documentation and schema; it contains none of Agentation's code, which is licensed under PolyForm Shield. [Scrawl](https://github.com/kitlangton/scrawl) by Kit Langton showed how far the Accessibility API can go for agent context on the Mac.
+Point was written from Agentation's public documentation and schema; it contains none of Agentation's code, which is licensed under PolyForm Shield. [Scrawl](https://github.com/kitlangton/scrawl) by Kit Langton showed how far the Accessibility API can go for agent context on the Mac.
 
 ## License
 

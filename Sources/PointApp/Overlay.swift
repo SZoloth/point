@@ -1,0 +1,166 @@
+import AppKit
+import PointCapture
+
+/// What annotate mode is pointing at.
+struct Target: Equatable {
+    var frame: CGRect   // top-left global coordinates
+    var name: String
+}
+
+/// A transparent full-screen panel that catches the pointer in annotate mode and draws the hover highlight.
+final class OverlayPanel: NSPanel {
+    init(screen: NSScreen, view: OverlayView) {
+        super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = .statusBar
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = false
+        ignoresMouseEvents = false
+        acceptsMouseMovedEvents = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        contentView = view
+        view.frame = CGRect(origin: .zero, size: screen.frame.size)
+    }
+
+    override var canBecomeKey: Bool { true }
+}
+
+final class OverlayView: NSView {
+    var target: Target? { didSet { if target != oldValue { move() } } }
+    var onMove: ((CGPoint) -> Void)?
+    var onClick: ((CGPoint) -> Void)?
+    var onCancel: (() -> Void)?
+
+    private let ring = CALayer()
+    private let chip = CALayer()
+    private let chipText = CATextLayer()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.04).cgColor
+        let accent = NSColor.controlAccentColor
+        ring.borderColor = accent.cgColor
+        ring.borderWidth = 2
+        ring.cornerRadius = 4
+        ring.backgroundColor = accent.withAlphaComponent(0.10).cgColor
+        chip.backgroundColor = NSColor.black.withAlphaComponent(0.85).cgColor
+        chip.cornerRadius = 5
+        chipText.fontSize = 11
+        chipText.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        chipText.foregroundColor = NSColor.white.cgColor
+        chipText.truncationMode = .middle
+        chipText.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
+        chip.addSublayer(chipText)
+        [ring, chip].forEach { $0.opacity = 0; layer?.addSublayer($0) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeAlways, .inVisibleRect, .cursorUpdate], owner: self))
+    }
+
+    override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
+    override func mouseMoved(with event: NSEvent) { onMove?(globalTopLeft(event)) }
+    override func mouseDown(with event: NSEvent) { onClick?(globalTopLeft(event)) }
+    override func rightMouseDown(with event: NSEvent) { onCancel?() }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { onCancel?() } else { super.keyDown(with: event) }
+    }
+
+    private func globalTopLeft(_ event: NSEvent) -> CGPoint {
+        Geometry.toTopLeft(window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation)
+    }
+
+    /// Glides the ring and its name chip to the new target, so the eye can follow it through dense rows.
+    private func move() {
+        guard let window, let target else {
+            ring.opacity = 0
+            chip.opacity = 0
+            return
+        }
+        let r = window.convertFromScreen(Geometry.toAppKit(target.frame)).insetBy(dx: -2, dy: -2)
+        let text = NSAttributedString(string: target.name, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)])
+        let textWidth = min(ceil(text.size().width), 320)
+        var c = CGRect(x: r.minX, y: r.maxY + 4, width: textWidth + 12, height: 18)
+        if c.maxY > bounds.maxY { c.origin.y = r.minY - c.height - 4 }
+        c.origin.x = min(max(c.minX, bounds.minX + 4), bounds.maxX - c.width - 4)
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let firstShow = ring.opacity == 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(reduceMotion || firstShow)
+        CATransaction.setAnimationDuration(0.09)
+        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+        ring.frame = r
+        chip.frame = c
+        chipText.frame = CGRect(x: 6, y: 2, width: textWidth, height: 14)
+        chipText.string = target.name
+        ring.opacity = 1
+        chip.opacity = 1
+        CATransaction.commit()
+    }
+}
+
+/// Owns one overlay panel per screen and turns pointer moves into hover targets.
+@MainActor
+final class AnnotateMode {
+    private var panels: [OverlayPanel] = []
+    private var views: [OverlayView] = []
+    private var lastHit = Date.distantPast
+    var onPick: ((CGPoint) -> Void)?
+    var onExit: (() -> Void)?
+    var isActive: Bool { !panels.isEmpty }
+
+    func enter() {
+        guard !isActive else { return }
+        for screen in NSScreen.screens {
+            let view = OverlayView(frame: .zero)
+            view.onMove = { [weak self] p in self?.hover(p) }
+            view.onClick = { [weak self] p in self?.onPick?(p) }
+            view.onCancel = { [weak self] in self?.exit() }
+            let panel = OverlayPanel(screen: screen, view: view)
+            panel.orderFrontRegardless()
+            panels.append(panel)
+            views.append(view)
+        }
+        NSApp.activate()
+        panels.first { $0.screen == NSScreen.main }?.makeKey()
+        hover(Geometry.toTopLeft(NSEvent.mouseLocation))
+    }
+
+    func exit() {
+        guard isActive else { return }
+        panels.forEach { $0.orderOut(nil) }
+        panels = []
+        views = []
+        onExit?()
+    }
+
+    /// Hides the overlay without leaving the mode, e.g. while a screenshot is taken.
+    func suspend() { panels.forEach { $0.orderOut(nil) } }
+
+    func resume() {
+        panels.forEach { $0.orderFrontRegardless() }
+        panels.first?.makeKey()
+        views.forEach { $0.target = nil }
+    }
+
+    private func hover(_ p: CGPoint) {
+        guard Date().timeIntervalSince(lastHit) > 0.03 else { return }
+        lastHit = Date()
+        var t: Target?
+        if let e = Inspector.element(at: p), let f = Inspector.frame(of: e) {
+            let source = Inspector.sourceTag(near: e).map { " · " + URL(fileURLWithPath: $0).lastPathComponent }
+            t = Target(frame: f, name: Inspector.shortName(e) + (source ?? ""))
+        }
+        views.forEach { $0.target = t }
+    }
+}

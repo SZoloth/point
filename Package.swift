@@ -2,22 +2,22 @@
 import PackageDescription
 
 let package = Package(
-    name: "Tack",
+    name: "Point",
     platforms: [.macOS(.v15)],
     products: [
-        .library(name: "TackSource", targets: ["TackSource"]),
-        .executable(name: "tack", targets: ["tack"]),
-        .executable(name: "TackApp", targets: ["TackApp"]),
+        .library(name: "PointSource", targets: ["PointSource"]),
+        .executable(name: "point", targets: ["point"]),
+        .executable(name: "PointApp", targets: ["PointApp"]),
     ],
     targets: [
-        .target(name: "TackCore", linkerSettings: [.linkedLibrary("sqlite3")]),
-        .target(name: "TackServer", dependencies: ["TackCore"]),
-        .target(name: "TackMCP", dependencies: ["TackCore"]),
-        .target(name: "TackCapture", dependencies: ["TackCore"]),
-        .target(name: "TackSource"),
-        .executableTarget(name: "tack", dependencies: ["TackCore", "TackServer", "TackMCP", "TackCapture"]),
-        .executableTarget(name: "TackApp", dependencies: ["TackCore", "TackServer", "TackCapture"]),
-        .executableTarget(name: "TackDemo", dependencies: ["TackSource"], path: "Examples/TackDemo"),
-        .testTarget(name: "TackCoreTests", dependencies: ["TackCore", "TackServer", "TackMCP", "TackCapture"]),
+        .target(name: "PointCore", linkerSettings: [.linkedLibrary("sqlite3")]),
+        .target(name: "PointServer", dependencies: ["PointCore"]),
+        .target(name: "PointMCP", dependencies: ["PointCore"]),
+        .target(name: "PointCapture", dependencies: ["PointCore"]),
+        .target(name: "PointSource"),
+        .executableTarget(name: "point", dependencies: ["PointCore", "PointServer", "PointMCP", "PointCapture"]),
+        .executableTarget(name: "PointApp", dependencies: ["PointCore", "PointServer", "PointCapture"]),
+        .executableTarget(name: "PointDemo", dependencies: ["PointSource"], path: "Examples/PointDemo"),
+        .testTarget(name: "PointCoreTests", dependencies: ["PointCore", "PointServer", "PointMCP", "PointCapture"]),
     ]
 )
