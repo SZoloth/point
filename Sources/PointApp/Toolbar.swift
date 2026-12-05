@@ -45,7 +45,7 @@ struct Toolbar: View {
                     model.onClear(model.clearing)
                     withAnimation(Theme.quick) { model.confirmingClear = false }
                 } label: {
-                    Text("Clear \(model.clearing.count)?")
+                    Text("Clear \(noteCount(model.clearing.count))?")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
@@ -56,7 +56,7 @@ struct Toolbar: View {
                 .buttonStyle(PressableStyle())
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
             } else {
-                icon("trash", help: "Clear all notes") {
+                icon("trash", help: "Clear open notes") {
                     model.clearing = model.openIDs()
                     guard !model.clearing.isEmpty else { return }
                     withAnimation(Theme.quick) { model.confirmingClear = true }
@@ -85,7 +85,7 @@ struct Toolbar: View {
 
     private var summary: String {
         if model.count == 0 { return "Click anything to add a note" }
-        let notes = model.count == 1 ? "1 note" : "\(model.count) notes"
+        let notes = noteCount(model.count)
         guard model.waiting > 0 else { return notes }
         return "\(notes) · \(model.waiting) waiting on you"
     }

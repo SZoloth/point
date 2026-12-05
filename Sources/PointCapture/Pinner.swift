@@ -8,8 +8,8 @@ public enum Pinner {
 
         public var description: String {
             switch self {
-            case .notTrusted: "Accessibility access is off for this process. Turn it on in System Settings › Privacy & Security › Accessibility."
-            case .nothingThere(let p): "No element found at \(Int(p.x)), \(Int(p.y))."
+            case .notTrusted: "Point needs Accessibility access to see what you clicked. Turn it on in System Settings › Privacy & Security › Accessibility."
+            case .nothingThere: "Nothing to point at there. Click a button, field, label or other element."
             }
         }
     }

@@ -27,6 +27,11 @@ enum Theme {
     }
 }
 
+/// "1 note", "3 notes": the count with the noun in agreement, using Foundation's grammar rules.
+func noteCount(_ n: Int) -> String {
+    String(AttributedString(localized: "^[\(n) note](inflect: true)").characters)
+}
+
 /// The dark panel every Point surface sits on.
 struct Surface<Content: View>: View {
     var padding: CGFloat = Theme.padding

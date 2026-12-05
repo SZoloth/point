@@ -36,9 +36,19 @@ func fail(_ message: String) -> Never {
 
 @MainActor func point() -> CGPoint {
     guard let at = option("--at") else { fail("--at X,Y is required") }
-    let parts = at.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-    guard parts.count == 2 else { fail("--at expects X,Y in screen points, e.g. --at 640,320") }
-    return CGPoint(x: parts[0], y: parts[1])
+    let parts = at.split(separator: ",", omittingEmptySubsequences: false).map { Double($0.trimmingCharacters(in: .whitespaces)) }
+    guard parts.count == 2, let x = parts[0], let y = parts[1], x.isFinite, y.isFinite else { fail("--at expects X,Y in screen points, e.g. --at 640,320") }
+    return CGPoint(x: x, y: y)
+}
+
+/// The app's capture errors speak to someone clicking; from a terminal they name the process and the coordinates.
+func cliMessage(_ failure: Pinner.Failure) -> String {
+    switch failure {
+    case .notTrusted:
+        "The app running `point` needs Accessibility access to read elements. Turn it on in System Settings › Privacy & Security › Accessibility."
+    case .nothingThere(let p):
+        "No element at \(Double(p.x).formatted(.number.grouping(.never))), \(Double(p.y).formatted(.number.grouping(.never)))."
+    }
 }
 
 func printJSON<T: Encodable>(_ v: T) {
@@ -66,9 +76,9 @@ do {
     case "mcp":
         MCPServer(client: client).run()
     case "inspect":
-        guard Inspector.isTrusted else { fail(Pinner.Failure.notTrusted.description) }
+        guard Inspector.isTrusted else { fail(cliMessage(.notTrusted)) }
         let p = point()
-        guard let e = Inspector.element(at: p) else { fail(Pinner.Failure.nothingThere(p).description) }
+        guard let e = Inspector.element(at: p) else { fail(cliMessage(.nothingThere(p))) }
         printJSON(Inspector.annotation(for: Inspector.describe(e), comment: "", at: p))
     case "pin":
         guard let comment = option("--comment") else { fail("--comment is required") }
@@ -101,6 +111,8 @@ do {
     default:
         print(usage)
     }
+} catch let failure as Pinner.Failure {
+    fail(cliMessage(failure))
 } catch {
     fail("\(error)")
 }

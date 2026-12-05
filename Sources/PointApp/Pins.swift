@@ -162,7 +162,7 @@ struct ThreadView: View {
                     .buttonStyle(PressableStyle(pressedScale: 0.9))
                     .padding(-4)
                     .keyboardShortcut(.cancelAction)
-                    .accessibilityLabel("Close")
+                    .accessibilityLabel("Close thread")
                 }
                 Text(annotation.comment).font(Theme.body).textSelection(.enabled)
                 if let thread = annotation.thread, !thread.isEmpty {
