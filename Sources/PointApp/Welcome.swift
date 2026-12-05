@@ -57,6 +57,10 @@ struct WelcomeView: View {
                 }
                 .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
                 VStack(alignment: .leading, spacing: 6) {
+                    Text("Pin colour").font(Theme.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    PinColorPicker(alignment: .leading)
+                }
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Connect Claude Code").font(Theme.caption.weight(.semibold)).foregroundStyle(.secondary)
                     HStack(spacing: 8) {
                         Text(model.mcpCommand)
