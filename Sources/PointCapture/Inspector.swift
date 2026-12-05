@@ -21,8 +21,30 @@ public enum Inspector {
     public static var isTrusted: Bool { AXIsProcessTrusted() }
 
     public static func requestTrust() {
+        if !isTrusted { clearStaleGrant("Accessibility") }
         let key = "AXTrustedCheckOptionPrompt"
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+    }
+
+    /// A Screen Recording grant only applies after Point reopens, so `clearingStale` is only safe when
+    /// Point has reopened since it last asked: by then a working grant would already show.
+    public static func requestScreenRecording(clearingStale: Bool = false) {
+        if clearingStale, !CGPreflightScreenCaptureAccess() { clearStaleGrant("ScreenCapture") }
+        _ = CGRequestScreenCaptureAccess()
+    }
+
+    /// Removes this app's entry for a privacy service before asking again. An entry left by an
+    /// earlier build with a different signature shows as allowed in System Settings but doesn't
+    /// apply to this build, and while it exists macOS won't ask again.
+    public static func clearStaleGrant(_ service: String) {
+        guard let id = Bundle.main.bundleIdentifier else { return }
+        let reset = Process()
+        reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        reset.arguments = ["reset", service, id]
+        reset.standardOutput = FileHandle.nullDevice
+        reset.standardError = FileHandle.nullDevice
+        try? reset.run()
+        reset.waitUntilExit()
     }
 
     /// The topmost window under a screen point (top-left origin), skipping windows owned by `excluding`.

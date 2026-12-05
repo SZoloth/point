@@ -28,6 +28,8 @@ final class OnboardingModel {
     var screenRecording = CGPreflightScreenCaptureAccess()
     /// macOS only applies a Screen Recording grant after the app reopens, so once it's been asked
     /// for and still isn't on, the row offers to reopen Point.
+    /// Point asked for Screen Recording in an earlier launch, so a grant made then should apply now.
+    let screenRecordingAskedBefore = UserDefaults.standard.bool(forKey: "screenRecordingAsked")
     var screenRecordingAsked = UserDefaults.standard.bool(forKey: "screenRecordingAsked") {
         didSet { UserDefaults.standard.set(screenRecordingAsked, forKey: "screenRecordingAsked") }
     }
@@ -120,6 +122,7 @@ struct OnboardingView: View {
             }
             .frame(width: Self.width - 40, height: Self.height - 40)
         }
+        .draggableWindow()
         .task(id: model.copied) {
             guard model.copied, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
             withAnimation(Theme.quick) { model.copied = false }
@@ -297,13 +300,19 @@ private struct PermissionsStep: View {
                     if model.screenRecordingAsked {
                         // Settings stays reachable in case the request was dismissed; the grant only applies after a reopen.
                         PillButton(title: "Open Settings…") {
-                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                            if model.screenRecordingAskedBefore {
+                                // Still not allowed after a reopen: the entry in Settings belongs to an
+                                // earlier build or was turned down, so clear it and ask afresh.
+                                Inspector.requestScreenRecording(clearingStale: true)
+                            } else {
+                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                            }
                         }
                         PillButton(title: "Reopen Point", action: model.onRelaunch)
                     } else {
                         PillButton(title: "Allow…") {
                             model.screenRecordingAsked = true
-                            _ = CGRequestScreenCaptureAccess()
+                            Inspector.requestScreenRecording()
                         }
                     }
                 }

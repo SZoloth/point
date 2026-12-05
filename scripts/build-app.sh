@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds Point.app (menu bar app + point CLI) into ./dist. Signs with $POINT_SIGN_IDENTITY when set, ad hoc otherwise.
+# Builds Point.app (menu bar app + point CLI) into ./dist. Signs with $POINT_SIGN_IDENTITY when set, otherwise with
+# this Mac's Developer ID or Apple Development certificate, and ad hoc only when it has neither.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="${POINT_VERSION:-0.1.0}"
@@ -31,8 +32,18 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-IDENTITY="${POINT_SIGN_IDENTITY:--}"
+# A certificate keeps the app's signature the same across rebuilds. Ad hoc signatures change with every
+# build, and macOS ties Accessibility and Screen Recording grants to the signature, so each rebuild
+# would lose them while System Settings still shows Point as allowed.
+# Prints the hash of the first valid certificate whose name starts with $1, or nothing.
+find_identity() { security find-identity -v -p codesigning 2>/dev/null | awk -v kind="\"$1: " 'index($0, kind) { print $2; exit }' || true; }
+IDENTITY="${POINT_SIGN_IDENTITY:-$(find_identity "Developer ID Application")}"
+IDENTITY="${IDENTITY:-$(find_identity "Apple Development")}"
+IDENTITY="${IDENTITY:--}"
 codesign --force --options runtime --sign "$IDENTITY" "$APP/Contents/MacOS/point"
 codesign --force --options runtime --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
+if codesign -d -r- "$APP" 2>&1 | grep -q "designated => cdhash"; then
+  echo "warning: signed ad hoc, so macOS forgets Point's permissions after every rebuild" >&2
+fi
 echo "Built $APP ($(du -sh "$APP" | cut -f1))"
