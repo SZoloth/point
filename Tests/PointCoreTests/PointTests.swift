@@ -258,6 +258,21 @@ func sample(_ comment: String = "Button is misaligned") -> Annotation {
         #expect(server.admit(req("GET", ["host": "rebind.example.com:4848"]))?.0 == 403)
     }
 
+    @Test func agentHelloReachesTheApp() {
+        let server = HTTPServer(store: try! Store(path: ":memory:"))
+        final class Seen: @unchecked Sendable { var names: [String] = [] }
+        let seen = Seen()
+        server.onAgent = { seen.names.append($0) }
+        func req(_ method: String, _ path: String, _ body: String) -> HTTPRequest {
+            HTTPRequest(method: method, path: path, query: [:], headers: [:], body: Data(body.utf8))
+        }
+        #expect(server.agentHello(req("POST", "/agents", #"{"name":"claude-code"}"#))?.status == 204)
+        #expect(server.agentHello(req("POST", "/agents", "{}"))?.status == 204)
+        #expect(server.agentHello(req("GET", "/agents", "")) == nil)
+        #expect(server.agentHello(req("POST", "/sessions", "{}")) == nil)
+        #expect(seen.names == ["claude-code", "an agent"])
+    }
+
     @Test func corsAllowsOnlyLocalOrigins() {
         #expect(HTTPServer.isLocalOrigin("http://localhost:3000"))
         #expect(HTTPServer.isLocalOrigin("http://app.localhost:5173"))

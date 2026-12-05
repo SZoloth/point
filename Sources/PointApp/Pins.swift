@@ -66,7 +66,7 @@ struct PinDot: View {
         return acknowledged ? "Agent is on it · \(annotation.comment)" : annotation.comment
     }
 
-    private var color: Color { acknowledged && !annotation.needsReply ? Theme.acknowledged : .accentColor }
+    private var color: Color { acknowledged && !annotation.needsReply ? Theme.acknowledged : Theme.pin }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -231,9 +231,9 @@ struct ThreadView: View {
     private var isClosed: Bool { annotation.status?.isClosed == true }
 
     private var badgeColor: Color {
-        if annotation.needsReply { return .accentColor }
+        if annotation.needsReply { return Theme.pin }
         return switch annotation.status ?? .pending {
-        case .pending: .accentColor
+        case .pending: Theme.pin
         case .acknowledged: Theme.acknowledged
         case .resolved: .green
         case .dismissed: .gray

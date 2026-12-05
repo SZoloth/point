@@ -36,6 +36,8 @@ public final class HTTPServer: @unchecked Sendable {
     public private(set) var port: UInt16
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "point.http")
+    /// Called with the agent's name when an agent's MCP server starts and says hello. Set before `start()`.
+    public var onAgent: (@Sendable (String) -> Void)?
 
     public init(store: Store, port: UInt16 = 4848) {
         self.store = store
@@ -173,6 +175,16 @@ public final class HTTPServer: @unchecked Sendable {
         return nil
     }
 
+    /// `POST /agents {"name": …}`: an agent connected. Point's own MCP server sends it on `initialize`,
+    /// so the app can show that the connection works without anyone checking.
+    func agentHello(_ req: HTTPRequest) -> HTTPResponse? {
+        guard req.method == "POST", req.path == "/agents" else { return nil }
+        struct Hello: Decodable { var name: String? }
+        let name = (try? JSONDecoder().decode(Hello.self, from: req.body))?.name ?? ""
+        onAgent?(name.isEmpty ? "an agent" : String(name.prefix(80)))
+        return HTTPResponse(status: 204, body: Data())
+    }
+
     private func reject(_ status: Int, _ message: String, _ conn: NWConnection) {
         let req = HTTPRequest(method: "GET", path: "/", query: [:], headers: [:], body: Data())
         send(.error(status, message), req, conn)
@@ -185,6 +197,10 @@ public final class HTTPServer: @unchecked Sendable {
         }
         if req.method == "OPTIONS" {
             send(HTTPResponse(status: 204, body: Data()), req, conn)
+            return
+        }
+        if let response = agentHello(req) {
+            send(response, req, conn)
             return
         }
         if req.method == "GET", let sessionId = Routes.eventStreamSession(req.path) {
