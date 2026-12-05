@@ -1,0 +1,348 @@
+import Foundation
+import SQLite3
+
+public enum StoreError: Error, CustomStringConvertible {
+    case sqlite(String)
+    case notFound(String)
+    case conflict(String)
+    case invalidTransition(from: String, to: String)
+
+    public var description: String {
+        switch self {
+        case .sqlite(let m): "sqlite: \(m)"
+        case .notFound(let id): "not found: \(id)"
+        case .conflict(let id): "already exists: \(id)"
+        case .invalidTransition(let from, let to): "a \(from) note can't become \(to)"
+        }
+    }
+}
+
+/// Sessions, annotations and an append-only event log in one SQLite file.
+/// Rows hold JSON, so the schema never has to track AFS field changes.
+public final class Store: @unchecked Sendable {
+    private var db: OpaquePointer?
+    private let lock = NSLock()
+    private var listeners: [UUID: @Sendable (Event) -> Void] = [:]
+    private var unpublished: [Event] = []
+    /// Listeners hear events one at a time, in sequence order.
+    private let delivery = DispatchQueue(label: "point.store.events")
+
+    public static var defaultPath: String {
+        if let p = ProcessInfo.processInfo.environment["POINT_STORE"] { return p }
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".point")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("store.db").path
+    }
+
+    /// Pass ":memory:" for tests.
+    public init(path: String = Store.defaultPath) throws {
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            throw StoreError.sqlite("cannot open \(path)")
+        }
+        try exec("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, url TEXT NOT NULL, json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS annotations (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL, created REAL NOT NULL, json TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS annotations_session ON annotations(session_id, status);
+            CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, created REAL NOT NULL DEFAULT (unixepoch()), json TEXT NOT NULL);
+            """)
+        // Stores made before events had a timestamp.
+        try? exec("ALTER TABLE events ADD COLUMN created REAL NOT NULL DEFAULT 0")
+        // Events written before timestamps were recorded count as new, so the first prune keeps them.
+        try exec("UPDATE events SET created = unixepoch() WHERE created = 0")
+    }
+
+    deinit { sqlite3_close(db) }
+
+    // MARK: Sessions
+
+    public func createSession(url: String, projectId: String? = nil) throws -> Session {
+        let s = Session(url: url, projectId: projectId)
+        try transaction {
+            try run("INSERT INTO sessions (id, url, json) VALUES (?, ?, ?)", s.id, s.url, encode(s))
+            try appendEvent(.sessionCreated, sessionId: s.id, payload: .session(s))
+        }
+        return s
+    }
+
+    /// The active session for a URL, created on first use. The native app keys sessions by app and window.
+    public func session(forURL url: String) throws -> Session {
+        try transaction {
+            let existing = try query("SELECT json FROM sessions WHERE url = ? ORDER BY rowid DESC", url).map { try decode(Session.self, $0) }
+            if let active = existing.first(where: { $0.status == .active }) { return active }
+            let s = Session(url: url)
+            try run("INSERT INTO sessions (id, url, json) VALUES (?, ?, ?)", s.id, s.url, encode(s))
+            try appendEvent(.sessionCreated, sessionId: s.id, payload: .session(s))
+            return s
+        }
+    }
+
+    public func listSessions() throws -> [Session] {
+        try locked { try query("SELECT json FROM sessions ORDER BY rowid DESC").map { try decode(Session.self, $0) } }
+    }
+
+    public func session(_ id: String) throws -> SessionWithAnnotations {
+        try locked {
+            guard let row = try query("SELECT json FROM sessions WHERE id = ?", id).first else { throw StoreError.notFound(id) }
+            let s = try decode(Session.self, row)
+            let anns = try query("SELECT json FROM annotations WHERE session_id = ? ORDER BY created", id).map { try decode(Annotation.self, $0) }
+            return SessionWithAnnotations(session: s, annotations: anns)
+        }
+    }
+
+    // MARK: Annotations
+
+    @discardableResult
+    public func add(_ annotation: Annotation, to sessionId: String) throws -> Annotation {
+        var a = annotation
+        let now = ISO8601DateFormatter().string(from: Date())
+        a.sessionId = sessionId
+        a.status = a.status ?? .pending
+        a.createdAt = a.createdAt ?? now
+        a.updatedAt = now
+        try transaction {
+            guard try !query("SELECT id FROM sessions WHERE id = ?", sessionId).isEmpty else { throw StoreError.notFound(sessionId) }
+            guard try query("SELECT id FROM annotations WHERE id = ?", a.id).isEmpty else { throw StoreError.conflict(a.id) }
+            try run("INSERT INTO annotations (id, session_id, status, created, json) VALUES (?, ?, ?, ?, ?)",
+                    a.id, sessionId, a.status!.rawValue, a.timestamp, encode(a))
+            try appendEvent(.annotationCreated, sessionId: sessionId, payload: .annotation(a))
+        }
+        return a
+    }
+
+    public func annotation(_ id: String) throws -> Annotation {
+        try locked {
+            guard let row = try query("SELECT json FROM annotations WHERE id = ?", id).first else { throw StoreError.notFound(id) }
+            return try decode(Annotation.self, row)
+        }
+    }
+
+    /// Applies `change` and records one event. `change` runs under the store lock: it must not call back into the store.
+    @discardableResult
+    public func update(_ id: String, event: Event.Kind = .annotationUpdated, _ change: (inout Annotation) throws -> Void) throws -> Annotation {
+        try transaction {
+            guard let row = try query("SELECT json FROM annotations WHERE id = ?", id).first else { throw StoreError.notFound(id) }
+            var a = try decode(Annotation.self, row)
+            let before = a.status ?? .pending
+            try change(&a)
+            let after = a.status ?? .pending
+            guard before == after || before.canMove(to: after) else {
+                throw StoreError.invalidTransition(from: before.rawValue, to: after.rawValue)
+            }
+            a.updatedAt = ISO8601DateFormatter().string(from: Date())
+            try run("UPDATE annotations SET status = ?, json = ? WHERE id = ?", (a.status ?? .pending).rawValue, encode(a), id)
+            let payload: Event.Payload = if event == .threadMessage, let m = a.thread?.last { .message(m) } else { .annotation(a) }
+            try appendEvent(event, sessionId: a.sessionId ?? "", payload: payload)
+            return a
+        }
+    }
+
+    /// `onlyIfOpen` checks the note is still open inside the same transaction, so a bulk clear
+    /// can't overwrite an agent's resolution that landed after the list was read.
+    public func setStatus(_ id: String, _ status: Annotation.Status, by: String? = nil, note: String? = nil, onlyIfOpen: Bool = false) throws -> Annotation {
+        try update(id) { a in
+            if onlyIfOpen, let current = a.status, current.isClosed {
+                throw StoreError.invalidTransition(from: current.rawValue, to: status.rawValue)
+            }
+            a.status = status
+            if status.isClosed { a.resolvedBy = by ?? "agent" }
+            if let note, !note.isEmpty {
+                a.thread = (a.thread ?? []) + [ThreadMessage(role: by == "human" ? .human : .agent, content: note)]
+            }
+        }
+    }
+
+    public func reply(_ id: String, role: MessageRole, content: String) throws -> Annotation {
+        try update(id, event: .threadMessage) { a in
+            a.thread = (a.thread ?? []) + [ThreadMessage(role: role, content: content)]
+        }
+    }
+
+    public func delete(_ id: String) throws {
+        let a: Annotation = try transaction {
+            guard let row = try query("SELECT json FROM annotations WHERE id = ?", id).first else { throw StoreError.notFound(id) }
+            let a = try decode(Annotation.self, row)
+            try run("DELETE FROM annotations WHERE id = ?", id)
+            try appendEvent(.annotationDeleted, sessionId: a.sessionId ?? "", payload: .annotation(a))
+            return a
+        }
+        Self.removeScreenshot(of: a)
+    }
+
+    /// Where Point keeps element screenshots, each named `<annotation id>.png`. Notes arrive over HTTP,
+    /// so a note's screenshot path is untrusted: Point deletes only the note's own file in this folder.
+    public static var screenshotDirectory: URL {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".point/shots")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.resolvingSymlinksInPath()
+    }
+
+    static func removeScreenshot(of a: Annotation) {
+        guard let path = a.native?.screenshot else { return }
+        let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        guard file.lastPathComponent == "\(a.id).png", file.deletingLastPathComponent().path == screenshotDirectory.path,
+              (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return }
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    /// Drops events older than `days` and the screenshots of notes closed that long ago.
+    /// Closed notes themselves stay, so their history remains readable.
+    public func prune(days: Double = 7) throws {
+        let cutoff = Date().addingTimeInterval(-days * 86_400)
+        let closed: [Annotation] = try locked {
+            try exec("DELETE FROM events WHERE created < \(cutoff.timeIntervalSince1970)")
+            return try query("SELECT json FROM annotations WHERE status IN ('resolved', 'dismissed')").map { try decode(Annotation.self, $0) }
+        }
+        let iso = ISO8601DateFormatter()
+        for a in closed {
+            guard let when = a.updatedAt.flatMap(iso.date(from:)), when < cutoff else { continue }
+            Self.removeScreenshot(of: a)
+        }
+    }
+
+    public func pending(sessionId: String? = nil) throws -> [Annotation] {
+        try locked {
+            let rows = if let sessionId {
+                try query("SELECT json FROM annotations WHERE session_id = ? AND status = 'pending' ORDER BY created", sessionId)
+            } else {
+                try query("SELECT json FROM annotations WHERE status = 'pending' ORDER BY created")
+            }
+            return try rows.map { try decode(Annotation.self, $0) }
+        }
+    }
+
+    /// Annotations not yet resolved or dismissed: what the overlay should still draw.
+    public func open() throws -> [Annotation] {
+        try locked {
+            try query("SELECT json FROM annotations WHERE status IN ('pending', 'acknowledged') ORDER BY created")
+                .map { try decode(Annotation.self, $0) }
+        }
+    }
+
+    // MARK: Events
+
+    public func events(after sequence: Int, sessionId: String? = nil) throws -> [Event] {
+        try locked { try events(unlockedAfter: sequence, sessionId: sessionId) }
+    }
+
+    private func events(unlockedAfter sequence: Int, sessionId: String?) throws -> [Event] {
+        do {
+            let rows = if let sessionId {
+                try query("SELECT json FROM events WHERE seq > ? AND session_id = ? ORDER BY seq", sequence, sessionId)
+            } else {
+                try query("SELECT json FROM events WHERE seq > ? ORDER BY seq", sequence)
+            }
+            return try rows.map { try decode(Event.self, $0) }
+        }
+    }
+
+    public func subscribe(_ listener: @escaping @Sendable (Event) -> Void) -> UUID {
+        let id = UUID()
+        lock.lock(); listeners[id] = listener; lock.unlock()
+        return id
+    }
+
+    /// Replays events after `sequence`, then streams new ones, with no gap or reordering between the two:
+    /// registration and the replay read happen under the same lock, and both go out on the delivery queue.
+    public func subscribe(after sequence: Int, sessionId: String? = nil, _ listener: @escaping @Sendable (Event) -> Void) throws -> UUID {
+        let id = UUID()
+        try locked {
+            let missed = try events(unlockedAfter: sequence, sessionId: sessionId)
+            listeners[id] = listener
+            delivery.async { missed.forEach(listener) }
+        }
+        return id
+    }
+
+    public func unsubscribe(_ id: UUID) {
+        lock.lock(); listeners[id] = nil; lock.unlock()
+    }
+
+    // MARK: SQLite plumbing (callers hold the lock)
+
+    private func appendEvent(_ type: Event.Kind, sessionId: String, payload: Event.Payload) throws {
+        try run("INSERT INTO events (session_id, created, json) VALUES (?, ?, '')", sessionId, Date().timeIntervalSince1970)
+        let seq = Int(sqlite3_last_insert_rowid(db))
+        let event = Event(type: type, timestamp: ISO8601DateFormatter().string(from: Date()), sessionId: sessionId, sequence: seq, payload: payload)
+        try run("UPDATE events SET json = ? WHERE seq = ?", encode(event), seq)
+        unpublished.append(event)
+    }
+
+    /// Runs `body` in one SQLite transaction and tells listeners about its events only after it commits.
+    private func transaction<T>(_ body: () throws -> T) throws -> T {
+        try locked {
+            try exec("BEGIN IMMEDIATE")
+            unpublished = []
+            do {
+                let result = try body()
+                try exec("COMMIT")
+                let events = unpublished, current = Array(listeners.values)
+                unpublished = []
+                delivery.async { for e in events { current.forEach { $0(e) } } }
+                return result
+            } catch {
+                try? exec("ROLLBACK")
+                unpublished = []
+                throw error
+            }
+        }
+    }
+
+    private func locked<T>(_ body: () throws -> T) throws -> T {
+        lock.lock(); defer { lock.unlock() }
+        return try body()
+    }
+
+    private func encode<T: Encodable>(_ v: T) throws -> String {
+        String(decoding: try JSON.encoder.encode(v), as: UTF8.self)
+    }
+
+    private func decode<T: Decodable>(_ t: T.Type, _ s: String) throws -> T {
+        try JSON.decoder.decode(t, from: Data(s.utf8))
+    }
+
+    private func exec(_ sql: String) throws {
+        var err: UnsafeMutablePointer<CChar>?
+        if sqlite3_exec(db, sql, nil, nil, &err) != SQLITE_OK {
+            defer { sqlite3_free(err) }
+            throw StoreError.sqlite(err.map { String(cString: $0) } ?? "exec failed")
+        }
+    }
+
+    private func prepare(_ sql: String, _ args: [Any]) throws -> OpaquePointer? {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw StoreError.sqlite(String(cString: sqlite3_errmsg(db)))
+        }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (i, arg) in args.enumerated() {
+            let idx = Int32(i + 1)
+            switch arg {
+            case let s as String: sqlite3_bind_text(stmt, idx, s, -1, transient)
+            case let d as Double: sqlite3_bind_double(stmt, idx, d)
+            case let n as Int: sqlite3_bind_int64(stmt, idx, Int64(n))
+            default: sqlite3_bind_null(stmt, idx)
+            }
+        }
+        return stmt
+    }
+
+    private func run(_ sql: String, _ args: Any...) throws {
+        let stmt = try prepare(sql, args)
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw StoreError.sqlite(String(cString: sqlite3_errmsg(db))) }
+    }
+
+    private func query(_ sql: String, _ args: Any...) throws -> [String] {
+        let stmt = try prepare(sql, args)
+        defer { sqlite3_finalize(stmt) }
+        var rows: [String] = []
+        var rc = sqlite3_step(stmt)
+        while rc == SQLITE_ROW {
+            rows.append(sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? "")
+            rc = sqlite3_step(stmt)
+        }
+        guard rc == SQLITE_DONE else { throw StoreError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        return rows
+    }
+}

@@ -2,7 +2,7 @@
 # dependencies = ["jsonschema"]
 # ///
 """Validate annotations against the Annotation Format Schema.
-Usage: curl -s $TACK_URL/sessions/<id> | uv run scripts/validate-schema.py   (or pipe a JSON list/object)"""
+Usage: curl -s $POINT_URL/sessions/<id> | uv run scripts/validate-schema.py   (or pipe a JSON list/object)"""
 import json, sys, urllib.request, jsonschema
 SCHEMA_URL = "https://agentation.com/schema/annotation.v1.1.json"
 schema = json.load(urllib.request.urlopen(SCHEMA_URL))
