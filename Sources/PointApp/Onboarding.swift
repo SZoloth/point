@@ -48,6 +48,11 @@ final class OnboardingModel {
     var copied = false
     /// Set when an agent's MCP server says hello to Point.
     var agentName: String?
+    /// The height the current step needs, which the window follows.
+    var height: CGFloat = 0 {
+        didSet { if height != oldValue { onHeight?(height) } }
+    }
+    @ObservationIgnored var onHeight: ((CGFloat) -> Void)?
 
     var onRelaunch: () -> Void = {}
     @ObservationIgnored var onStepChange: (Step) -> Void = { _ in }
@@ -104,10 +109,10 @@ struct OnboardingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let width: CGFloat = 440
-    static let height: CGFloat = 470
+    static let padding: CGFloat = 20
 
     var body: some View {
-        Surface(padding: 20) {
+        Surface(padding: Self.padding) {
             VStack(alignment: .leading, spacing: 0) {
                 if model.step != .done { progress.padding(.bottom, 20) }
                 ZStack(alignment: .topLeading) {
@@ -117,10 +122,12 @@ struct OnboardingView: View {
                             insertion: .opacity.combined(with: .offset(x: 24)),
                             removal: .opacity.combined(with: .offset(x: -24))))
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                footer
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                footer.padding(.top, 28)
             }
-            .frame(width: Self.width - 40, height: Self.height - 40)
+            .frame(width: Self.width - Self.padding * 2)
+            // The window fits each step, easing to the new height as the step changes.
+            .reportsHeight(padding: Self.padding) { model.height = $0 }
         }
         .draggableWindow()
         .task(id: model.copied) {
@@ -225,7 +232,6 @@ private struct WelcomeStep: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Spacer(minLength: 0)
             HeroPin(color: palette.color)
                 .scaleEffect(editing ? 0.7 : 1)
                 .frame(height: editing ? 64 : 90)
@@ -240,13 +246,13 @@ private struct WelcomeStep: View {
                     .frame(maxWidth: 320)
                     .transition(.opacity)
             }
-            Spacer(minLength: 0)
             VStack(spacing: 10) {
                 Text("Pick a pin colour").font(Theme.caption.weight(.medium)).foregroundStyle(.secondary)
                 PinColorPicker()
             }
-            .padding(.bottom, 4)
+            .padding(.top, 22)
         }
+        .padding(.top, 12)
         .frame(maxWidth: .infinity)
         .animation(.spring(duration: 0.35, bounce: 0.2), value: editing)
     }
@@ -296,18 +302,14 @@ private struct PermissionsStep: View {
                     PillButton(title: "Allow…") { Inspector.requestTrust() }
                 }
                 Divider().opacity(0.5)
-                row("Screen Recording", detail: "Optional. To attach a picture of it", granted: model.screenRecording) {
+                row("Screen Recording",
+                    // Once asked, the grant only applies after a reopen, and Settings stays a click away
+                    // in case the request was dismissed.
+                    detail: model.screenRecordingAsked && !model.screenRecording
+                        ? "Allow Point in [System Settings](point-settings:), then reopen."
+                        : "Optional. To attach a picture of it",
+                    granted: model.screenRecording) {
                     if model.screenRecordingAsked {
-                        // Settings stays reachable in case the request was dismissed; the grant only applies after a reopen.
-                        PillButton(title: "Open Settings…") {
-                            if model.screenRecordingAskedBefore {
-                                // Still not allowed after a reopen: the entry in Settings belongs to an
-                                // earlier build or was turned down, so clear it and ask afresh.
-                                Inspector.requestScreenRecording(clearingStale: true)
-                            } else {
-                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-                            }
-                        }
                         PillButton(title: "Reopen Point", action: model.onRelaunch)
                     } else {
                         PillButton(title: "Allow…") {
@@ -323,6 +325,16 @@ private struct PermissionsStep: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .environment(\.openURL, OpenURLAction { _ in
+            if model.screenRecordingAskedBefore {
+                // Still not allowed after a reopen: the entry in Settings belongs to an earlier build
+                // or was turned down, so clear it and ask afresh.
+                Inspector.requestScreenRecording(clearingStale: true)
+            } else {
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+            }
+            return .handled
+        })
         // Settings is another app, so check every second while this step is up.
         .task {
             while !Task.isCancelled {
@@ -345,20 +357,26 @@ private struct PermissionRow<Action: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Image(systemName: granted ? "checkmark.circle.fill" : "circle.dashed")
                 .font(.system(size: 15))
                 .foregroundStyle(granted ? .green : .secondary)
                 .contentTransition(.symbolEffect(.replace))
                 .symbolEffect(.bounce, value: granted && !reduceMotion)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(Theme.body)
-                Text(detail).font(Theme.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(Theme.body).lineLimit(1)
+                Text(.init(detail))
+                    .font(Theme.caption)
+                    .foregroundStyle(.secondary)
+                    .tint(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.opacity)
             }
-            Spacer()
-            if !granted { action }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !granted { action.fixedSize() }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 11)
         .animation(Theme.quick, value: granted)
     }
 }
@@ -547,7 +565,7 @@ private struct ConnectStep: View {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                     .symbolEffect(.bounce, value: reduceMotion ? nil : name)
-                Text("\(Self.displayName(name)) connected")
+                Text("\(Self.displayName(name)) connected").lineLimit(1).truncationMode(.middle)
             } else {
                 ProgressView().controlSize(.small)
                 Text("Waiting for Claude Code. Start a new session to connect.")
@@ -595,7 +613,8 @@ private struct CardStep: View {
             MembershipCard(color: PinPalette.shared.color)
             if burst { Confetti(colors: [PinPalette.shared.color, .white, PinPalette.shared.color.opacity(0.6), .yellow]) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
         .onAppear { if !reduceMotion { burst = true } }
         // Take the confetti away once it has fallen, so its timeline stops drawing.
         .task {

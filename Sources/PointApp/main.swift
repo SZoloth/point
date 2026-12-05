@@ -163,8 +163,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keyMonitors = []
         }
         if onboardingPanel == nil {
-            onboardingPanel = FloatingPanel(content: OnboardingView(model: model), size: CGSize(width: OnboardingView.width, height: OnboardingView.height))
+            onboardingPanel = FloatingPanel(content: OnboardingView(model: model), size: CGSize(width: OnboardingView.width, height: 420))
             onboardingPanel?.behaveLikeWindow()
+            onboardingPanel?.followReportedHeight()
+            model.onHeight = { [weak self] in self?.onboardingPanel?.setContentHeight($0) }
         }
         guard let panel = onboardingPanel else { return }
         // Already up, perhaps behind System Settings or dragged aside: bring it forward where it is.
@@ -175,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let screen = NSScreen.main?.visibleFrame ?? .zero
-        let size = panel.fittingContentSize
+        let size = CGSize(width: OnboardingView.width, height: model.height > 0 ? model.height : 420)
         panel.place(CGRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - screen.height * 0.14, width: size.width, height: size.height))
         NSApp.activate()
         panel.present(from: .center)
