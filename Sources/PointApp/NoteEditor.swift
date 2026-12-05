@@ -2,18 +2,15 @@ import AppKit
 import SwiftUI
 import PointCore
 
-/// The note editor: what you clicked, one text field, and Add. Intent, priority and the element's
-/// details are a click away rather than always on screen.
+/// The note editor: what you clicked, one text field, and Add. The element's details are a click away.
 struct NoteEditor: View {
     let title: String
     let source: String?
     let details: [String]
-    var onSave: (String, Annotation.Intent, Annotation.Severity?) -> Void
+    var onSave: (String) -> Void
     var onCancel: () -> Void
 
     @State private var text = ""
-    @State private var intent: Annotation.Intent = .fix
-    @State private var severity: Annotation.Severity? = nil
     @State private var showDetails = false
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -45,8 +42,6 @@ struct NoteEditor: View {
                         return .handled
                     }
                 HStack(spacing: 6) {
-                    intentMenu
-                    severityMenu
                     Spacer(minLength: 8)
                     PillButton(title: "Cancel", action: onCancel)
                         .keyboardShortcut(.cancelAction)
@@ -80,67 +75,10 @@ struct NoteEditor: View {
         .help(showDetails ? "Hide element details" : "Show element details")
     }
 
-    private var intentMenu: some View {
-        Menu {
-            Picker("Intent", selection: $intent) {
-                ForEach(Annotation.Intent.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        } label: {
-            HStack(spacing: 3) {
-                Text(intent.rawValue.capitalized)
-                Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
-            }
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(.white.opacity(0.08), in: .capsule)
-        }
-        .menuStyle(.button)
-        .buttonStyle(PressableStyle())
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("What kind of note this is")
-    }
-
-    private var severityMenu: some View {
-        Menu {
-            Picker("Priority", selection: $severity) {
-                Text("No priority").tag(Annotation.Severity?.none)
-                ForEach(Annotation.Severity.allCases, id: \.self) { Text($0.rawValue.capitalized).tag(Optional($0)) }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        } label: {
-            Image(systemName: severity == nil ? "flag" : "flag.fill")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(severityColor)
-                .frame(width: 28, height: 24)
-                .background(.white.opacity(0.08), in: .capsule)
-        }
-        .menuStyle(.button)
-        .buttonStyle(PressableStyle())
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(severity.map { "Priority: \($0.rawValue)" } ?? "Set a priority")
-        .accessibilityLabel(severity.map { "Priority \($0.rawValue)" } ?? "No priority")
-    }
-
-    private var severityColor: Color {
-        switch severity {
-        case .blocking: .red
-        case .important: .orange
-        case .suggestion: .blue
-        case nil: .secondary
-        }
-    }
-
     private func save() {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        onSave(t, intent, severity)
+        onSave(t)
     }
 }
 

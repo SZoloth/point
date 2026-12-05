@@ -65,7 +65,7 @@ Then ask your agent: *"Address my Point notes."*
 ```markdown
 ## UI feedback: PointDemo “Profile”
 
-### 1. AXButton “Upload photo” [fix]
+### 1. AXButton “Upload photo”
 Feedback: Label should say Choose photo
 Source: /Users/you/Projects/app/ProfileView.swift:19
 Path: AXWindow > AXGroup > AXSplitGroup > AXGroup > AXScrollArea > AXGroup > AXButton#upload
