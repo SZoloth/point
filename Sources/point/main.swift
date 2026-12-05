@@ -11,6 +11,7 @@ point: pin feedback to any element on your Mac and hand it to a coding agent.
   point mcp                          Run the MCP server on stdio (for Claude Code, Codex, …)
   point inspect --at X,Y             Print what Point sees at a screen point
   point pin --at X,Y --comment TEXT  Pin a note to the element at a screen point
+  point pin --rect X,Y,W,H --comment TEXT  One note on every element inside a rectangle
            [--intent fix|change|question|approve] [--severity blocking|important|suggestion] [--no-screenshot]
   point pull --at X,Y [--intent TEXT] [--no-screenshot]
                                      Save the element at a screen point as a reference (a Pull)
@@ -53,6 +54,8 @@ func cliMessage(_ failure: Pinner.Failure) -> String {
         "The app running `point` needs Accessibility access to read elements. Turn it on in System Settings › Privacy & Security › Accessibility."
     case .nothingThere(let p):
         "No element at \(Double(p.x).formatted(.number.grouping(.never))), \(Double(p.y).formatted(.number.grouping(.never)))."
+    case .selectionTooSlow:
+        "The app didn't list the elements in that rectangle in time. Try a smaller --rect."
     }
 }
 
@@ -97,11 +100,21 @@ do {
         printJSON(Inspector.annotation(for: Inspector.describe(e), comment: "", at: p))
     case "pin":
         guard let comment = option("--comment") else { fail("--comment is required") }
-        let a = try Pinner.annotation(
-            at: point(), comment: comment,
-            intent: option("--intent").flatMap(Annotation.Intent.init),
-            severity: option("--severity").flatMap(Annotation.Severity.init),
-            screenshot: !flag("--no-screenshot"))
+        var a: Annotation
+        if let r = option("--rect") {
+            let v = r.split(separator: ",", omittingEmptySubsequences: false).map { Double($0.trimmingCharacters(in: .whitespaces)) }
+            guard v.count == 4, let x = v[0], let y = v[1], let w = v[2], let h = v[3], [x, y, w, h].allSatisfy(\.isFinite), w > 0, h > 0
+            else { fail("--rect expects X,Y,W,H in screen points, e.g. --rect 100,200,400,120") }
+            a = try Pinner.annotation(in: CGRect(x: x, y: y, width: w, height: h), comment: comment, screenshot: !flag("--no-screenshot"))
+            a.intent = option("--intent").flatMap(Annotation.Intent.init)
+            a.severity = option("--severity").flatMap(Annotation.Severity.init)
+        } else {
+            a = try Pinner.annotation(
+                at: point(), comment: comment,
+                intent: option("--intent").flatMap(Annotation.Intent.init),
+                severity: option("--severity").flatMap(Annotation.Severity.init),
+                screenshot: !flag("--no-screenshot"))
+        }
         let sid = try sessionId(forURL: a.url ?? "app://unknown", pageKey: a.native?.pageKey)
         let saved = try JSON.decoder.decode(Annotation.self, from: client.request("POST", "sessions/\(sid)/annotations", body: a))
         if flag("--json") { printJSON(saved) } else { print(Markdown.render([saved])) }

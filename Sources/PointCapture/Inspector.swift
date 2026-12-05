@@ -204,6 +204,55 @@ public enum Inspector {
         return a
     }
 
+    /// The element path alone, as `describe` would give it, without reading anything else.
+    public static func path(of e: AXUIElement) -> String {
+        var chain: [AXUIElement] = [e]
+        var cursor = e
+        while let parent = element(cursor, kAXParentAttribute), chain.count < 64 {
+            chain.append(parent)
+            if string(parent, kAXRoleAttribute) == "AXApplication" { break }
+            cursor = parent
+        }
+        return chain.reversed().dropFirst().map(segment).joined(separator: " > ")
+    }
+
+    /// The smallest element that holds all of `region` (top-left global points): where a drag selection lives.
+    public static func container(of region: CGRect, excluding pid: pid_t = getpid()) -> AXUIElement? {
+        guard var e = element(at: CGPoint(x: region.midX, y: region.midY), excluding: pid) else { return nil }
+        for _ in 0..<32 {
+            if let f = frame(of: e), f.insetBy(dx: -1, dy: -1).contains(region) { return e }
+            guard let parent = element(e, kAXParentAttribute), string(parent, kAXRoleAttribute) != "AXApplication" else { return e }
+            e = parent
+        }
+        return e
+    }
+
+    /// The elements a drag over `region` selects: breadth first under `container`, every element whose frame lies
+    /// inside the region and that a person would name (not a bare layout group), without descending into the ones
+    /// taken. At most `limit`, stopping at `deadline`. `complete` is false when it stopped before looking everywhere.
+    public static func members(of container: AXUIElement, in region: CGRect, limit: Int = 20, deadline: Date = .distantFuture) -> (elements: [AXUIElement], complete: Bool) {
+        var found: [AXUIElement] = []
+        AXUIElementSetMessagingTimeout(container, 0.1)
+        var queue = (value(container, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        var visited = 0
+        let slack = region.insetBy(dx: -2, dy: -2)
+        while !queue.isEmpty, found.count < limit, visited < 600, Date() < deadline {
+            let c = queue.removeFirst()
+            visited += 1
+            AXUIElementSetMessagingTimeout(c, 0.1)
+            guard let f = frame(of: c), f.width > 0, f.height > 0, f.intersects(region) else { continue }
+            let role = string(c, kAXRoleAttribute) ?? ""
+            let kids = (value(c, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            let named = !containerRoles.contains(role) || hasName(c)
+            if slack.contains(f), named || kids.isEmpty {
+                found.append(c)
+            } else {
+                queue.append(contentsOf: kids)
+            }
+        }
+        return (found, queue.isEmpty)
+    }
+
     /// Up to `limit` elements inside `e`, breadth first, as role and frame relative to `e`'s own: what an agent needs to
     /// work out spacing. Names and values are never read, so private text can't leave with a pull. Stops at `deadline`.
     public static func children(of e: AXUIElement, within bounds: CGRect, limit: Int = 40, deadline: Date = .distantFuture) -> [PullChild] {

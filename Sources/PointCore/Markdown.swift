@@ -85,6 +85,7 @@ public enum Markdown {
 
         var lines = [head, "Feedback: \(a.comment)"]
         if let sel = a.selectedText { lines.append(contentsOf: quoted(sel)) }
+        if a.isMultiSelect == true, let picked = a.nearbyElements { lines.append("Selected: \(inline(picked))") }
         if let src = a.sourceFile { lines.append("Source: \(src)") }
         if detail == .compact { return lines }
 
@@ -99,7 +100,7 @@ public enum Markdown {
         if let acc = a.accessibility { lines.append("Accessibility: \(acc)") }
         if let v = n?.value { lines.append("Value: \(v)") }
         if let bid = n?.bundleId { lines.append("App: \(bid)\(n?.framework.map { " (\($0))" } ?? "")") }
-        if let near = a.nearbyElements { lines.append("Nearby elements: \(near)") }
+        if let near = a.nearbyElements, a.isMultiSelect != true { lines.append("Nearby elements: \(near)") }
         if let attrs = a.attributes, !attrs.isEmpty {
             lines.append("Attributes: " + attrs.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
         }

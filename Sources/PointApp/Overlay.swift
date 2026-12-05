@@ -29,7 +29,7 @@ final class OverlayView: NSView {
     var target: Target? { didSet { if target != oldValue { move() } } }
     var onMove: ((CGPoint) -> Void)?
     var onClick: ((CGPoint) -> Void)?
-    /// Pull mode only: a drag of at least `dragThreshold` points picks the rectangle it drew.
+    /// A drag of at least `dragThreshold` points picks the rectangle it drew: a region to pull, or several elements for one note.
     var onRegion: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
     static let dragThreshold: CGFloat = 8
@@ -71,6 +71,8 @@ final class OverlayView: NSView {
             shape.lineWidth = 1.5
             shape.lineDashPattern = [5, 3]
         }
+        // Pointing draws a solid band, the pin's colour, so a drag reads as "these elements", not a pull.
+        if !pulling { band.lineDashPattern = nil }
         band.fillColor = accent.withAlphaComponent(0.12).cgColor
         [ring, dash, band, chip].forEach { $0.opacity = 0; layer?.addSublayer($0) }
     }
@@ -89,7 +91,6 @@ final class OverlayView: NSView {
     override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
     override func mouseMoved(with event: NSEvent) { onMove?(globalTopLeft(event)) }
     override func mouseDown(with event: NSEvent) {
-        guard pulling else { onClick?(globalTopLeft(event)); return }
         dragStart = event.locationInWindow
     }
 

@@ -83,7 +83,7 @@ struct PinDot: View {
                     .transition(Theme.rise(4, reduceMotion: reduceMotion))
             }
             Button(action: onClick) {
-                PinFace(number: number, color: color)
+                PinFace(number: number, color: color, multi: annotation.isMultiSelect == true)
                     .overlay(alignment: .topTrailing) {
                         if annotation.needsReply {
                             Circle().fill(.red).frame(width: 8, height: 8)
