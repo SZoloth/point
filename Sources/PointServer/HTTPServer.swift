@@ -39,9 +39,22 @@ public final class HTTPServer: @unchecked Sendable {
     /// Called with the agent's name when an agent's MCP server starts and says hello. Set before `start()`.
     public var onAgent: (@Sendable (String) -> Void)?
 
-    public init(store: Store, port: UInt16 = 4848) {
+    /// Every request except `GET /health` must send `Authorization: Bearer <token>`.
+    /// The token lives beside the store, so clients on this Mac read it from there; `POINT_TOKEN` overrides it.
+    public let token: String
+
+    /// Throws `AccessToken.Failure` when the token file exists but can't be used, rather than serving with a token no client knows.
+    public init(store: Store, port: UInt16 = 4848, token: String? = nil) throws {
         self.store = store
         self.port = port
+        let fromEnvironment = ProcessInfo.processInfo.environment["POINT_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let explicit = token ?? fromEnvironment.flatMap({ $0.isEmpty ? nil : $0 }) {
+            self.token = explicit
+        } else if let file = store.tokenFile {
+            self.token = try AccessToken.loadOrCreate(file: file)
+        } else {
+            self.token = AccessToken.generate()
+        }
     }
 
     public func start() throws {
@@ -162,10 +175,10 @@ public final class HTTPServer: @unchecked Sendable {
         return .complete(HTTPRequest(method: String(first[0]), path: comps?.path ?? target, query: query, headers: headers, body: Data(body.prefix(length))))
     }
 
-    /// Blocks other websites from reaching the server through the browser: only local origins,
-    /// only a loopback Host (against DNS rebinding), and JSON bodies only (no CORS-simple form posts).
+    /// Blocks other websites from reaching the server through the browser: only origins listed in
+    /// `POINT_CORS_ORIGINS`, only a loopback Host (against DNS rebinding), and JSON bodies only (no CORS-simple form posts).
     func admit(_ req: HTTPRequest) -> (Int, String)? {
-        if let origin = req.headers["origin"], !Self.isLocalOrigin(origin) { return (403, "origin not allowed") }
+        if let origin = req.headers["origin"], !Self.isAllowedOrigin(origin) { return (403, "origin not allowed") }
         let host = (req.headers["host"] ?? "").split(separator: ":").first.map(String.init) ?? ""
         guard ["127.0.0.1", "localhost"].contains(host) else { return (403, "host not allowed") }
         if ["POST", "PATCH", "PUT"].contains(req.method),
@@ -173,6 +186,13 @@ public final class HTTPServer: @unchecked Sendable {
             return (415, "send Content-Type: application/json")
         }
         return nil
+    }
+
+    /// The bearer token check. `GET /health` is the one route open without it.
+    func authenticate(_ req: HTTPRequest) -> (Int, String)? {
+        if req.method == "GET", req.path.split(separator: "/").map(String.init) == ["health"] { return nil }
+        let given = AccessToken.bearer(req.headers["authorization"])
+        return AccessToken.matches(given, token) ? nil : (401, "unauthorized: send Authorization: Bearer <token>")
     }
 
     /// `POST /agents {"name": …}`: an agent connected. Point's own MCP server sends it on `initialize`,
@@ -199,6 +219,10 @@ public final class HTTPServer: @unchecked Sendable {
             send(HTTPResponse(status: 204, body: Data()), req, conn)
             return
         }
+        if let (status, message) = authenticate(req) {
+            send(.error(status, message), req, conn)
+            return
+        }
         if let response = agentHello(req) {
             send(response, req, conn)
             return
@@ -212,25 +236,39 @@ public final class HTTPServer: @unchecked Sendable {
 
     private func corsHeaders(_ req: HTTPRequest) -> String {
         let origin = req.headers["origin"] ?? ""
-        let allowed = origin.isEmpty || Self.isLocalOrigin(origin)
-        guard allowed, !origin.isEmpty else { return "" }
-        return "Access-Control-Allow-Origin: \(origin)\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Last-Event-ID\r\nVary: Origin\r\n"
+        guard !origin.isEmpty, Self.isAllowedOrigin(origin) else { return "" }
+        return "Access-Control-Allow-Origin: \(origin)\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Last-Event-ID\r\nVary: Origin\r\n"
     }
 
-    static func isLocalOrigin(_ origin: String) -> Bool {
-        guard let host = URL(string: origin)?.host else { return false }
-        if let extra = ProcessInfo.processInfo.environment["POINT_CORS_ORIGINS"]?.split(separator: ","),
-           extra.contains(where: { $0.trimmingCharacters(in: .whitespaces) == origin }) { return true }
-        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".localhost")
+    /// Browsers may call the server only from origins listed exactly in `POINT_CORS_ORIGINS` (comma-separated).
+    /// They still need the token.
+    static func isAllowedOrigin(_ origin: String, allowed: String? = ProcessInfo.processInfo.environment["POINT_CORS_ORIGINS"]) -> Bool {
+        (allowed ?? "").split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == origin }
     }
 
     private func send(_ res: HTTPResponse, _ req: HTTPRequest, _ conn: NWConnection) {
-        let reason = [200: "OK", 201: "Created", 204: "No Content", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
+        let reason = [200: "OK", 201: "Created", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
                       409: "Conflict", 413: "Content Too Large", 415: "Unsupported Media Type", 431: "Request Header Fields Too Large",
                       500: "Internal Server Error", 501: "Not Implemented"][res.status] ?? "Error"
         var head = "HTTP/1.1 \(res.status) \(reason)\r\nContent-Type: \(res.contentType)\r\nContent-Length: \(res.body.count)\r\nConnection: close\r\n"
         head += corsHeaders(req) + "\r\n"
         conn.send(content: Data(head.utf8) + res.body, completion: .contentProcessed { _ in conn.cancel() })
+    }
+
+    /// Whether a stream filtered by session and by the page's `domain` (host or host:port) should carry `e`.
+    /// A deleted note's payload is only its id, so its domain travels on the event.
+    static func matches(_ e: Event, sessionId: String?, domain: String?) -> Bool {
+        if let sessionId, e.sessionId != sessionId { return false }
+        guard let domain else { return true }
+        let page: (host: String, port: Int?)?
+        switch e.payload {
+        case .deleted: page = e.host.map { ($0, e.port) }
+        case .annotation(let a): page = a.url.flatMap(URL.init(string:)).flatMap { u in u.host.map { ($0, u.port) } }
+        case .session(let s): page = URL(string: s.url).flatMap { u in u.host.map { ($0, u.port) } }
+        case .message: page = nil
+        }
+        guard let page else { return false }
+        return domain == page.host || domain == "\(page.host):\(page.port.map(String.init) ?? "")"
     }
 
     /// Server-sent events. Replays from Last-Event-ID, then streams live events.
@@ -240,19 +278,8 @@ public final class HTTPServer: @unchecked Sendable {
         streaming.insert(ObjectIdentifier(conn))
         let domain = req.query["domain"]
         let store = self.store
-        let matches: @Sendable (Event) -> Bool = { e in
-            if let sessionId, e.sessionId != sessionId { return false }
-            guard let domain else { return true }
-            let url: String? = switch e.payload {
-            case .annotation(let a): a.url
-            case .session(let s): s.url
-            case .message: nil
-            }
-            guard let url, let u = URL(string: url), let host = u.host else { return false }
-            return domain == host || domain == "\(host):\(u.port.map(String.init) ?? "")"
-        }
         let write: @Sendable (Event) -> Void = { e in
-            guard matches(e), let json = try? JSON.encoder.encode(e) else { return }
+            guard Self.matches(e, sessionId: sessionId, domain: domain), let json = try? JSON.encoder.encode(e) else { return }
             let frame = "id: \(e.sequence)\nevent: \(e.type.rawValue)\ndata: \(String(decoding: json, as: UTF8.self))\n\n"
             conn.send(content: Data(frame.utf8), completion: .contentProcessed { error in
                 if error != nil { conn.cancel() }

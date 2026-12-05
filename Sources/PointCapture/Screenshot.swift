@@ -16,6 +16,7 @@ public enum Screenshot {
         p.arguments = ["-x", "-R\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width)),\(Int(r.height))", out.path]
         do { try p.run() } catch { return nil }
         p.waitUntilExit()
+        Private.restrictFile(out.path)
         guard p.terminationStatus == 0, let size = (try? FileManager.default.attributesOfItem(atPath: out.path))?[.size] as? Int, size > 0 else { return nil }
         return out.path
     }

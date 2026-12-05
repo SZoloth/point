@@ -91,7 +91,7 @@ final class OnboardingModel {
         withAnimation(Theme.enter) { step = next }
     }
 
-    /// The person saved their practice note. It stays on this Mac; the step shows what an agent would get.
+    /// The person saved their practice note. Point doesn't save it; the step shows what an agent would get.
     func practiceSent(_ text: String) {
         practiceNote = text
         withAnimation(Theme.enter) { practice = .sent }
@@ -320,7 +320,7 @@ private struct PermissionsStep: View {
                 }
             }
             .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
-            Text("Notes and pictures stay on this Mac.")
+            Text("Point sends nothing anywhere. An agent you connect may send notes and pictures to its model provider.")
                 .font(Theme.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

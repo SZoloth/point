@@ -17,7 +17,9 @@ point: pin feedback to any element on your Mac and hand it to a coding agent.
   point resolve ID [--summary TEXT]
   point dismiss ID --reason TEXT
 
-Environment: POINT_URL (default http://127.0.0.1:4848), POINT_PORT (serve), POINT_STORE
+Environment: POINT_URL (default http://127.0.0.1:4848), POINT_PORT (serve), POINT_STORE, POINT_TOKEN, POINT_CORS_ORIGINS
+
+Every request except /health needs the token in ~/.point/token (<store file>.token when POINT_STORE is set); clients here read it themselves.
 """
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -57,10 +59,12 @@ func printJSON<T: Encodable>(_ v: T) {
 
 let client = PointClient()
 
-func sessionId(forURL url: String) throws -> String {
+func sessionId(forURL url: String, pageKey: String?) throws -> String {
     let sessions = try client.get("sessions", as: [Session].self)
-    if let s = sessions.first(where: { $0.url == url && $0.status == .active }) { return s.id }
-    return try JSON.decoder.decode(Session.self, from: client.request("POST", "sessions", body: ["url": url])).id
+    if let s = sessions.first(where: { $0.url == url && $0.status == .active && $0.pageKey == pageKey }) { return s.id }
+    var body = ["url": url]
+    if let pageKey { body["pageKey"] = pageKey }
+    return try JSON.decoder.decode(Session.self, from: client.request("POST", "sessions", body: body)).id
 }
 
 do {
@@ -69,9 +73,9 @@ do {
         let port = UInt16(option("--port") ?? ProcessInfo.processInfo.environment["POINT_PORT"] ?? "") ?? 4848
         let store = try Store()
         try? store.prune()
-        let server = HTTPServer(store: store, port: port)
+        let server = try HTTPServer(store: store, port: port)
         try server.start()
-        FileHandle.standardError.write(Data("point server on http://127.0.0.1:\(server.port)\n".utf8))
+        FileHandle.standardError.write(Data("point server on http://127.0.0.1:\(server.port), token in \(Store.tokenFile().path)\n".utf8))
         dispatchMain()
     case "mcp":
         MCPServer(client: client).run()
@@ -87,7 +91,7 @@ do {
             intent: option("--intent").flatMap(Annotation.Intent.init),
             severity: option("--severity").flatMap(Annotation.Severity.init),
             screenshot: !flag("--no-screenshot"))
-        let sid = try sessionId(forURL: a.url ?? "app://unknown")
+        let sid = try sessionId(forURL: a.url ?? "app://unknown", pageKey: a.native?.pageKey)
         let saved = try JSON.decoder.decode(Annotation.self, from: client.request("POST", "sessions/\(sid)/annotations", body: a))
         if flag("--json") { printJSON(saved) } else { print(Markdown.render([saved])) }
     case "pending":
@@ -113,6 +117,8 @@ do {
     }
 } catch let failure as Pinner.Failure {
     fail(cliMessage(failure))
+} catch let failure as AccessToken.Failure {
+    fail("point: \(failure)")
 } catch {
     fail("\(error)")
 }

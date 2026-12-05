@@ -31,7 +31,7 @@ The first time Point opens, it walks you through setup:
 
 1. Pick a pin colour, or make your own with the hue and tone sliders, a hex value or the eyedropper. Point keeps every colour within a brightness range that stands out on light and dark pages and keeps the white number readable. The setup window has the same picker for later.
 2. Grant **Accessibility**, so Point can read elements, and optionally **Screen Recording**, so it can attach screenshots. macOS reopens Point after a Screen Recording grant, and setup picks up where it left off.
-3. Practise on a sample form: press ⌥⇧A, click Save, write a note, and see exactly what your agent would get. The practice note never leaves this Mac.
+3. Practise on a sample form: press ⌥⇧A, click Save, write a note, and see exactly what your agent would get. Point doesn't save the practice note, and Point itself sends nothing anywhere; an agent you connect may send notes and pictures to its model provider.
 4. Copy the command that connects Claude Code. The step ticks itself when Claude Code connects. A second option also starts a Claude Code session that waits for your notes and fixes each one.
 
 Later, open Point again from Finder or Spotlight to bring back the setup window with the shortcut and permissions. It's also the way in if a full menu bar hides Point's icon.
@@ -111,7 +111,11 @@ point pending --detail forensic
 point resolve ann_123 --summary "Reduced to 12pt"
 ```
 
-Notes live in `~/.point/store.db` and screenshots in `~/.point/shots/`. The server listens on `127.0.0.1:4848` only, and accepts browser requests only from localhost origins (add more with `POINT_CORS_ORIGINS`).
+Notes live in `~/.point/store.db` and screenshots in `~/.point/shots/`, readable only by you. The server listens on `127.0.0.1:4848` only.
+
+Every request except `GET /health` needs `Authorization: Bearer <token>`. Point creates the token on first start in `~/.point/token` (mode 0600; with `POINT_STORE` set it is `<store file>.token` instead), and `point mcp` and the other commands read it from there. To use another token, for example for a server on another machine, set `POINT_TOKEN` for both the server and the client. Browsers are refused unless their exact origin is listed in `POINT_CORS_ORIGINS` (comma-separated, such as `http://localhost:5173`), and they still need the token. With `curl`: `curl -H "Authorization: Bearer $(cat ~/.point/token)" http://127.0.0.1:4848/pending`.
+
+Point itself sends nothing anywhere. An agent you connect may send notes and pictures to its model provider.
 
 ## Credits
 
