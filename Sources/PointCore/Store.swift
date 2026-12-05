@@ -77,6 +77,8 @@ public final class Store: @unchecked Sendable {
             CREATE TABLE IF NOT EXISTS annotations (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL, created REAL NOT NULL, json TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS annotations_session ON annotations(session_id, status);
             CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, created REAL NOT NULL DEFAULT (unixepoch()), json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS pulls (id TEXT PRIMARY KEY, number INTEGER UNIQUE NOT NULL, json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS pull_numbers (number INTEGER PRIMARY KEY AUTOINCREMENT);
             """)
         // Stores made before events had a timestamp.
         try? exec("ALTER TABLE events ADD COLUMN created REAL NOT NULL DEFAULT 0")
@@ -221,9 +223,27 @@ public final class Store: @unchecked Sendable {
     }
 
     public static func removeScreenshot(of a: Annotation) {
-        guard let path = a.native?.screenshot else { return }
+        removeScreenshot(atPath: a.native?.screenshot, owner: a.id)
+    }
+
+    static let maxPullScreenshotBytes = 10 << 20
+
+    /// The resolved path of a pull's screenshot if it is Point's own `<pull id>.png` in the screenshot folder,
+    /// a real PNG file of at most 10 MB. Nil otherwise.
+    public static func validPullScreenshot(_ path: String, id: String) -> String? {
         let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
-        guard file.lastPathComponent == "\(a.id).png", file.deletingLastPathComponent().path == screenshotDirectory.path,
+        guard file.lastPathComponent == "\(id).png", file.deletingLastPathComponent().path == screenshotDirectory.path,
+              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize, size > 0, size <= maxPullScreenshotBytes,
+              let handle = try? FileHandle(forReadingFrom: file), let head = try? handle.read(upToCount: 8),
+              head == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) else { return nil }
+        return file.path
+    }
+
+    public static func removeScreenshot(atPath path: String?, owner id: String) {
+        guard let path else { return }
+        let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        guard file.lastPathComponent == "\(id).png", file.deletingLastPathComponent().path == screenshotDirectory.path,
               (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return }
         try? FileManager.default.removeItem(at: file)
     }
@@ -260,6 +280,46 @@ public final class Store: @unchecked Sendable {
             try query("SELECT json FROM annotations WHERE status IN ('pending', 'acknowledged') ORDER BY created")
                 .map { try decode(Annotation.self, $0) }
         }
+    }
+
+    // MARK: Pulls
+
+    /// Stores a pull under the next number. Numbers come from an AUTOINCREMENT counter, so a deleted pull's number is never handed out again.
+    @discardableResult
+    public func addPull(_ pull: Pull) throws -> Pull {
+        var p = pull
+        p.createdAt = ISO8601DateFormatter().string(from: Date())
+        try transaction {
+            guard try query("SELECT id FROM pulls WHERE id = ?", p.id).isEmpty else { throw StoreError.conflict(p.id) }
+            try run("INSERT INTO pull_numbers DEFAULT VALUES")
+            p.number = Int(sqlite3_last_insert_rowid(db))
+            try run("INSERT INTO pulls (id, number, json) VALUES (?, ?, ?)", p.id, p.number, encode(p))
+        }
+        return p
+    }
+
+    /// Newest first. Pulls are references the person chose to keep, so `prune` leaves them alone.
+    public func pulls() throws -> [Pull] {
+        try locked { try query("SELECT json FROM pulls ORDER BY number DESC").map { try decode(Pull.self, $0) } }
+    }
+
+    /// Takes "pull_…", "3", "#3" or "Pull 3".
+    public func pull(idOrNumber ref: String) throws -> Pull {
+        try locked {
+            let row = if let n = Pull.number(from: ref) {
+                try query("SELECT json FROM pulls WHERE number = ?", n).first
+            } else {
+                try query("SELECT json FROM pulls WHERE id = ?", ref.trimmingCharacters(in: .whitespaces)).first
+            }
+            guard let row else { throw StoreError.notFound(ref) }
+            return try decode(Pull.self, row)
+        }
+    }
+
+    public func deletePull(_ ref: String) throws {
+        let p = try pull(idOrNumber: ref)
+        try transaction { try run("DELETE FROM pulls WHERE id = ?", p.id) }
+        Self.removeScreenshot(atPath: p.screenshot, owner: p.id)
     }
 
     // MARK: Events

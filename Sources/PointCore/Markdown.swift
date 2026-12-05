@@ -5,7 +5,8 @@ public enum Markdown {
     public enum Detail: String, CaseIterable, Sendable { case compact, standard, forensic }
 
     /// Notes are grouped under one heading per app window or web page, numbered straight through.
-    public static func render(_ annotations: [Annotation], detail: Detail = .standard) -> String {
+    /// `pulls` resolves a note that says "Pull 3" to the pull it means.
+    public static func render(_ annotations: [Annotation], detail: Detail = .standard, pulls: [Pull] = []) -> String {
         guard !annotations.isEmpty else { return "" }
         // Two pages can share a window title (staging and production "Checkout"), so the URL is part of the group.
         var groups: [(heading: String, url: String?, notes: [(Int, Annotation)])] = []
@@ -21,7 +22,7 @@ public enum Markdown {
             if let url = g.url, url.hasPrefix("http") { out.append("URL: \(url)") }
             out.append("")
             for (n, a) in g.notes {
-                out.append(contentsOf: block(a, number: n, detail: detail))
+                out.append(contentsOf: block(a, number: n, detail: detail, pulls: pulls))
                 out.append("")
             }
         }
@@ -50,7 +51,29 @@ public enum Markdown {
         return String(Int(v.rounded(.towardZero)))
     }
 
-    static func block(_ a: Annotation, number: Int, detail: Detail) -> [String] {
+    static func block(_ a: Annotation, number: Int, detail: Detail, pulls: [Pull] = []) -> [String] {
+        var lines = noteLines(a, number: number, detail: detail)
+        let cited = pullNumbers(in: a.comment).compactMap { n in pulls.first { $0.number == n } }
+        if !cited.isEmpty {
+            lines.append("References: " + cited.map { p in
+                "Pull \(p.number) (\(inline(p.label)))" + (p.screenshot.map { ", screenshot \(oneLine($0))" } ?? "")
+            }.joined(separator: "; "))
+        }
+        return lines
+    }
+
+    /// The pull numbers a comment mentions: "like pull 3", "Pull #12". "pullover 3" and "pull request" are not mentions.
+    static func pullNumbers(in comment: String) -> [Int] {
+        guard let re = try? NSRegularExpression(pattern: #"\bpull\s*#?\s*(\d+)\b"#, options: .caseInsensitive) else { return [] }
+        let ns = comment as NSString
+        var seen: [Int] = []
+        for m in re.matches(in: comment, range: NSRange(location: 0, length: ns.length)) {
+            if let n = Int(ns.substring(with: m.range(at: 1))), !seen.contains(n) { seen.append(n) }
+        }
+        return seen
+    }
+
+    static func noteLines(_ a: Annotation, number: Int, detail: Detail) -> [String] {
         let n = a.native
         let name = n?.label ?? n?.title ?? n?.identifier ?? a.nearbyText.map { String($0.prefix(40)) }
         var head = "### \(number). \(a.element)"
@@ -81,6 +104,55 @@ public enum Markdown {
             lines.append("Attributes: " + attrs.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", "))
         }
         lines.append("Annotation id: \(a.id)")
+        return lines
+    }
+
+    // MARK: Pulls
+
+    /// Everything on a pull's lines except the person's own words comes from the app it was taken from,
+    /// so each value stays on one line (`inline` also makes it inert).
+    static func oneLine(_ s: String) -> String {
+        s.split(whereSeparator: \.isNewline).joined(separator: " ")
+    }
+
+    /// An app-sourced value as inert text: one line, with the characters that make links, images, HTML,
+    /// emphasis, code and headings escaped, so a window title can't turn into live markup.
+    static func inline(_ s: String) -> String {
+        var out = ""
+        for ch in oneLine(s) {
+            if "\\[]()!<>`*_".contains(ch) { out.append("\\") }
+            out.append(ch)
+        }
+        return out.hasPrefix("#") ? "\\" + out : out
+    }
+
+    static func safeHex(_ s: String) -> String {
+        s.count == 7 && s.hasPrefix("#") && s.dropFirst().allSatisfy(\.isHexDigit) ? s : "?"
+    }
+
+    public static func renderPulls(_ pulls: [Pull]) -> String {
+        guard !pulls.isEmpty else { return "" }
+        return pulls.map { pullBlock($0).joined(separator: "\n") }.joined(separator: "\n\n") + "\n"
+    }
+
+    static func pullBlock(_ p: Pull) -> [String] {
+        var lines = [
+            "## Reference, not a bug: Pull \(p.number) · \(inline(p.label))",
+            "Use this as inspiration. Match its feel with this project's own tokens and components; don't copy its markup, copy or images.",
+        ]
+        if let i = p.intent, !i.isEmpty { lines.append("Intent: \(oneLine(i))") }
+        let from = [inline(p.appName), p.windowTitle.map { "“\(inline($0))”" }, p.url.map(inline)].compactMap { $0 }.joined(separator: " ")
+        lines.append("From: \(from)")
+        lines.append("Size: \(whole(p.screenFrame.width))×\(whole(p.screenFrame.height)) pt")
+        if !p.palette.isEmpty {
+            lines.append("Palette: " + p.palette.map { "\(safeHex($0.hex)) \($0.share.isFinite ? Int((min(max($0.share, 0), 1) * 100).rounded()) : 0)%" }.joined(separator: ", "))
+        }
+        if let kids = p.children, !kids.isEmpty {
+            lines.append("Children: " + kids.prefix(12).map { c in
+                return "\(inline(c.role)) at \(whole(c.frame.x)),\(whole(c.frame.y)) \(whole(c.frame.width))×\(whole(c.frame.height))"
+            }.joined(separator: "; "))
+        }
+        if let shot = p.screenshot { lines.append("Screenshot: \(oneLine(shot))") }
         return lines
     }
 }

@@ -15,7 +15,8 @@ enum Theme {
     /// A strong ease-out: moves at once, then settles. Hover, focus and small state changes.
     static let quick = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.16)
     /// Panels arriving: the same curve, long enough to see where they came from.
-    static let enter = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)
+    static let enter = Animation.timingCurve(0.23, 1, 0.32, 1, duration: enterDuration)
+    static let enterDuration = 0.22
     /// Panels leaving get out of the way faster than they arrived.
     static let exit = Animation.timingCurve(0.4, 0, 1, 1, duration: 0.12)
     static let exitDuration = 0.12

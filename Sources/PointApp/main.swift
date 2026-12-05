@@ -13,6 +13,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var serverError: String?
     private var serverAdvice = "Quit whatever else is using it, then reopen Point."
     private let mode = AnnotateMode()
+    private let pullMode = AnnotateMode(pulling: true)
+    private var pullEditor: FloatingPanel?
+    /// The pull waiting for its one-line intent. Saving clears it, so Return, Esc and leaving pull mode can't save it twice.
+    private var pullDraft: Pull?
+    private var pullImage: (NSImage?, CGSize) = (nil, .zero)
+    private var pullDock: FloatingPanel?
+    private var dockGeneration = 0
+    /// Bumped whenever pull mode ends or a new capture starts, so a result from an older capture is dropped.
+    private var captureGeneration = 0
+    private static let captureBudget: TimeInterval = 1.5
     private var board: PinBoard!
     private var editor: FloatingPanel?
     private var marker: NSPanel?
@@ -57,6 +67,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let rect = self?.practiceRect(), rect.insetBy(dx: -3, dy: -3).contains(p) else { return nil }
             return Target(frame: rect, name: "\(OnboardingModel.practiceTitle) · \(OnboardingModel.practiceSource)")
         }
+        pullMode.onPick = { [weak self] p in
+            self?.pull(near: p) { try Puller.element(at: p, deadline: $0) }
+        }
+        pullMode.onRegion = { [weak self] r in
+            self?.pull(near: CGPoint(x: r.maxX, y: r.maxY)) { Puller.region(r, deadline: $0) }
+        }
+        pullMode.onExit = { [weak self] in
+            // A capture still running belongs to nobody now.
+            self?.captureGeneration += 1
+            // Leaving with a card still open throws that pull away, as Esc does.
+            self?.discardPull()
+            self?.board.refresh()
+        }
         PinState.shared.onPinHover = { [weak self] in self?.mode.clearHover() }
         mode.onExit = { [weak self] in
             guard let self else { return }
@@ -88,6 +111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             HotKey(keyCode: kVK_ANSI_A, modifiers: optShift) { [weak self] in
                 self?.pressKeycap("A")
                 self?.toggleAnnotate()
+            },
+            HotKey(keyCode: kVK_ANSI_P, modifiers: optShift) { [weak self] in
+                self?.togglePull()
             },
             HotKey(keyCode: kVK_ANSI_C, modifiers: optShift) { [weak self] in
                 guard let self else { return }
@@ -334,6 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func toggleAnnotate() {
         if mode.isActive { mode.exit(); return }
+        if pullMode.isActive { pullMode.exit() }
         guard Inspector.isTrusted else {
             showWelcome()
             return
@@ -347,6 +374,162 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if onboarding.step == .practice, onboarding.practice != .sent, onboardingPanel?.isVisible == true {
             mode.exclusive = true
             if onboarding.practice == .idle { onboarding.practice = .pointing }
+        }
+    }
+
+    // MARK: Pull
+
+    @objc func togglePull() {
+        if pullMode.isActive { pullMode.exit(); return }
+        guard Inspector.isTrusted else {
+            showWelcome()
+            return
+        }
+        if mode.isActive { mode.exit() }
+        hideWelcome()
+        pullMode.enter()
+    }
+
+    /// Captures with the overlay and pins out of the picture, then asks for the one-line intent.
+    /// The accessibility walk and the screenshot run off the main thread and give up after `captureBudget`,
+    /// keeping what they have; a result that arrives after Esc or a mode switch is discarded.
+    private func pull(near point: CGPoint, capture: @escaping @Sendable (Date) throws -> Pull) {
+        pullMode.suspend()
+        board.hideAll()
+        captureGeneration += 1
+        let generation = captureGeneration
+        // Let the window server drop the overlay before the screenshot.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
+            guard pullMode.isActive, generation == captureGeneration else {
+                board.refresh()
+                return
+            }
+            let deadline = Date().addingTimeInterval(Self.captureBudget)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result { try capture(deadline) }
+                Task { @MainActor [self] in
+                    guard generation == captureGeneration, pullMode.isActive else {
+                        if case .success(let late) = result { Store.removeScreenshot(atPath: late.screenshot, owner: late.id) }
+                        return
+                    }
+                    switch result {
+                    case .success(let draft): showPullEditor(draft, near: point)
+                    case .failure(let error): failPull(error)
+                    }
+                }
+            }
+            // The walk checks its own deadline; this only fires if a call into a hung app never returns.
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.captureBudget + 1) { [self] in
+                guard generation == captureGeneration, pullMode.isActive, pullDraft == nil else { return }
+                failPull(NSError(domain: "Point", code: 1, userInfo: [NSLocalizedDescriptionKey: "That app took too long to answer."]))
+            }
+        }
+    }
+
+    private func failPull(_ error: Error) {
+        captureGeneration += 1
+        log("pull failed: \(error)")
+        showToast("\(error)")
+        board.refresh()
+        pullMode.resume()
+    }
+
+    private func showPullEditor(_ draft: Pull, near point: CGPoint) {
+        board.refresh()
+        pullDraft = draft
+        let image = draft.screenshot.flatMap(NSImage.init(contentsOfFile:))
+        let shape = CGSize(width: draft.screenFrame.width, height: draft.screenFrame.height)
+        let imageSize = PullLayout.fit(shape, in: PullLayout.cardImageMax)
+        let view = PullEditor(image: image, imageSize: imageSize,
+                              onSave: { [weak self] intent in self?.savePull(intent: intent) },
+                              onDiscard: { [weak self] in self?.discardPull() })
+        let panel = FloatingPanel(content: view, size: CGSize(width: PullLayout.cardWidth, height: 320))
+        pullEditor = panel
+        pullImage = (image, imageSize)
+        let frame = panel.frame(at: point)
+        let selection = Geometry.toAppKit(CGRect(x: draft.screenFrame.x, y: draft.screenFrame.y, width: draft.screenFrame.width, height: draft.screenFrame.height))
+        // What you grabbed lifts off the screen and lands in the card.
+        PullFlight.fly(image, from: selection, to: cardImageRect(in: frame, size: imageSize), radius: (0, Theme.innerRadius)) { [weak self, weak panel] in
+            guard let self, let panel, pullEditor === panel else { return }
+            panel.place(frame)
+            panel.present(from: .topLeading)
+            panel.makeKey()
+        }
+    }
+
+    private func cardImageRect(in frame: CGRect, size: CGSize) -> CGRect {
+        CGRect(x: frame.minX + PullLayout.cardPadding, y: frame.maxY - PullLayout.cardPadding - size.height, width: size.width, height: size.height)
+    }
+
+    /// Saves the pull, puts it on the clipboard, and sends its picture from the card into the corner.
+    private func savePull(intent: String?) {
+        guard var draft = pullDraft, let card = pullEditor else { return }
+        pullDraft = nil
+        pullEditor = nil
+        draft.intent = intent
+        let saved: Pull
+        do {
+            saved = try store.addPull(draft)
+        } catch {
+            card.dismiss()
+            Store.removeScreenshot(atPath: draft.screenshot, owner: draft.id)
+            showToast("Couldn't save the pull: \(error)")
+            if pullMode.isActive { pullMode.exit() }
+            return
+        }
+        let markdown = Markdown.renderPulls([saved])
+        copyToPasteboard(markdown)
+        let (image, cardSize) = pullImage
+        let from = cardImageRect(in: card.frame, size: cardSize)
+        card.dismiss()
+        if pullMode.isActive { pullMode.exit() }
+        dockPull(saved, image: image, markdown: markdown, from: from)
+    }
+
+    private func discardPull() {
+        guard let draft = pullDraft else { return }
+        pullDraft = nil
+        pullEditor?.dismiss()
+        pullEditor = nil
+        Store.removeScreenshot(atPath: draft.screenshot, owner: draft.id)
+        if pullMode.isActive { pullMode.exit() }
+    }
+
+    /// The saved pull waits in the bottom-right corner, where a fresh screenshot would, until it times out.
+    private func dockPull(_ pull: Pull, image: NSImage?, markdown: String, from: CGRect) {
+        toast?.dismiss()
+        pullDock?.dismiss()
+        let shape = CGSize(width: pull.screenFrame.width, height: pull.screenFrame.height)
+        let size = PullLayout.fit(shape, in: PullLayout.dockImageMax)
+        let view = PullDock(number: pull.number, image: image, imageSize: size, markdown: markdown,
+                            onCopy: { [weak self] in self?.copyToPasteboard(markdown) },
+                            onHover: { [weak self] inside in self?.scheduleDockExit(after: inside ? nil : 2.5) })
+        let panel = FloatingPanel(content: view, size: CGSize(width: 240, height: 80))
+        pullDock = panel
+        let screen = NSScreen.main?.visibleFrame ?? .zero
+        let fit = panel.fittingContentSize
+        let bottom = (toolbar.frame?.maxY ?? screen.minY + 12) + 8
+        let frame = CGRect(x: screen.maxX - fit.width - 20, y: bottom, width: fit.width, height: fit.height)
+        let box = PullLayout.dockImageMax
+        let to = CGRect(x: frame.minX + PullLayout.dockPadding + (box.width - size.width) / 2,
+                        y: frame.minY + (frame.height - size.height) / 2, width: size.width, height: size.height)
+        PullFlight.fly(image, from: from, to: to, radius: (Theme.innerRadius, 6)) { [weak self, weak panel] in
+            guard let self, let panel, pullDock === panel else { return }
+            panel.place(frame, keepingBottomRight: true)
+            panel.present(from: .leading)
+            scheduleDockExit(after: 5)
+        }
+    }
+
+    /// Takes the docked pull away after `seconds`, or keeps it while the pointer is on it (`nil`).
+    private func scheduleDockExit(after seconds: Double?) {
+        dockGeneration += 1
+        guard let seconds else { return }
+        let current = dockGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self, dockGeneration == current else { return }
+            pullDock?.dismiss()
+            pullDock = nil
         }
     }
 
@@ -483,7 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func copyOpen() -> Int {
         let open = (try? store.open()) ?? []
         guard !open.isEmpty else { return 0 }
-        let text = Markdown.render(open, detail: copyDetail)
+        let text = Markdown.render(open, detail: copyDetail, pulls: (try? store.pulls()) ?? [])
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         return open.count
@@ -525,9 +708,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let open = (try? store.open()) ?? []
         menu.addItem(item(mode.isActive ? "Stop pointing" : "Start pointing", #selector(toggleAnnotate), key: "a"))
+        menu.addItem(item(pullMode.isActive ? "Stop pulling" : "Start pulling", #selector(togglePull), key: "p"))
         menu.addItem(item("Copy notes as Markdown (\(open.count))", #selector(copyOpenNotes), key: "c"))
         menu.addItem(copyDetailMenu())
         menu.addItem(item(board.hidden ? "Show pins" : "Hide pins", #selector(togglePins)))
+        menu.addItem(pullsMenu())
         menu.addItem(.separator())
         if !open.isEmpty {
             for (i, a) in open.prefix(12).enumerated() {
@@ -550,7 +735,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func item(_ title: String, _ action: Selector, key: String = "", target: AnyObject? = nil) -> NSMenuItem {
         let mi = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        if key == "a" || key == "c" { mi.keyEquivalentModifierMask = [.option, .shift] }
+        if key == "a" || key == "c" || key == "p" { mi.keyEquivalentModifierMask = [.option, .shift] }
         mi.target = target ?? self
         return mi
     }
@@ -564,6 +749,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         board.openThread(id, number: number, at: CGPoint(x: f?.x ?? 200, y: f?.y ?? 200))
     }
 
+    private func pullsMenu() -> NSMenuItem {
+        let pulls = (try? store.pulls()) ?? []
+        let parent = NSMenuItem(title: "Pulls (\(pulls.count))", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        if pulls.isEmpty {
+            let none = NSMenuItem(title: "None yet: Start pulling, then click or drag", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            sub.addItem(none)
+        } else {
+            sub.addItem(item("Copy all pulls", #selector(copyAllPulls)))
+            sub.addItem(.separator())
+            for p in pulls.prefix(12) {
+                let mi = NSMenuItem(title: "Pull \(p.number) · \(p.label)".prefix(80).description, action: nil, keyEquivalent: "")
+                let actions = NSMenu()
+                for (title, action) in [("Copy as Markdown", #selector(copyPull(_:))), ("Delete", #selector(deletePull(_:)))] {
+                    let a = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                    a.representedObject = p.id
+                    a.target = self
+                    actions.addItem(a)
+                }
+                mi.submenu = actions
+                sub.addItem(mi)
+            }
+        }
+        parent.submenu = sub
+        return parent
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    @objc private func copyAllPulls() {
+        let pulls = (try? store.pulls()) ?? []
+        guard !pulls.isEmpty else { return showToast("No pulls to copy.") }
+        copyToPasteboard(Markdown.renderPulls(pulls))
+        showToast("Copied \(pulls.count == 1 ? "1 pull" : "\(pulls.count) pulls").")
+    }
+
+    @objc private func copyPull(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let p = try? store.pull(idOrNumber: id) else { return }
+        copyToPasteboard(Markdown.renderPulls([p]))
+        showToast("Copied Pull \(p.number).")
+    }
+
+    @objc private func deletePull(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let p = try? store.pull(idOrNumber: id) else { return }
+        try? store.deletePull(id)
+        showToast("Deleted Pull \(p.number).")
+    }
+
     @objc private func togglePins() { toolbar.model.onTogglePins() }
 
     private func dismiss(_ ids: [String]) {
@@ -572,7 +809,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// A short message above the toolbar's spot, bottom right, away from the content you're pointing at.
-    private func showToast(_ message: String, symbol: String? = nil) {
+    private func showToast(_ message: String, symbol: String? = nil, seconds: Double = 2.5) {
         toast?.dismiss()
         let view = Surface(padding: 10) {
             HStack(spacing: 8) {
@@ -589,7 +826,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // It rises out of the toolbar it sits on.
         panel.present(from: .bottom)
         toast = panel
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak panel] in panel?.dismiss() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak panel] in panel?.dismiss() }
     }
 }
 

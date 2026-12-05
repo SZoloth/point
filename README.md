@@ -53,6 +53,7 @@ Any MCP client works the same way: run `point mcp` as a stdio server.
 | Return / Shift-Return | Save the note / new line |
 | Esc or right-click | Stop pointing |
 | ⌥⇧C | Copy every open note as Markdown |
+| ⌥⇧P | Start or stop pulling (see below) |
 
 While you point, a toolbar in the bottom-right corner shows how many notes are open. Its buttons hide the pins, copy the notes as Markdown for pasting into a chat, clear them all (it asks first), and stop pointing. Point never touches your clipboard unless you ask it to.
 
@@ -73,7 +74,23 @@ Identifier: upload
 Screenshot: ~/.point/shots/ann_62a80390acdf.png
 ```
 
-The MCP server has ten tools: `point_get_all_pending`, `point_get_pending`, `point_list_sessions`, `point_get_session`, `point_acknowledge`, `point_reply`, `point_resolve`, `point_dismiss`, `point_get_screenshot` and `point_watch_annotations`. `point_get_screenshot` returns a note's picture as an image, so the agent sees it without reading files. `point_watch_annotations` blocks until you pin something or reply to a note the agent already has, so an agent can run in a loop and pick up notes and answers as you make them.
+The MCP server has twelve tools: `point_get_all_pending`, `point_get_pending`, `point_list_sessions`, `point_get_session`, `point_acknowledge`, `point_reply`, `point_resolve`, `point_dismiss`, `point_get_screenshot`, `point_watch_annotations`, `point_get_pulls` and `point_get_pull`. `point_get_screenshot` returns a note's picture as an image, so the agent sees it without reading files. `point_watch_annotations` blocks until you pin something or reply to a note the agent already has, so an agent can run in a loop and pick up notes and answers as you make them.
+
+## Pull: grab someone else's UI as a reference
+
+Pointing is feedback on your own app. Pulling is the reverse: press ⌥⇧P, then click an element in any app (or drag a rectangle) to save it as inspiration for your agent. The outline is dashed while you pull. Point saves the element's size, a palette of its dominant colours, up to 40 of the elements inside it as role and position only, and a screenshot, then lifts what you grabbed into a card that asks "What do you like about it?" (optional). Return saves it and Esc throws it away. A saved pull is copied to the clipboard as Markdown and drops into the bottom-right corner as a thumbnail, like a fresh screenshot: drag it into your agent, or click it to copy it again. It leaves after a few seconds unless the pointer is on it. It numbers each pull ("Pull 3") and never reuses a number.
+
+Pulls are references, not notes: they aren't AFS annotations, nobody resolves them, and Point doesn't prune them. Mention one in a note ("make this card feel like pull 3") and the copied Markdown adds a `References:` line with its label and screenshot. Agents read pulls with `point_get_pulls` and `point_get_pull` (which also returns the picture). The menu bar menu lists the 12 newest, with Copy as Markdown and Delete for each, and Copy all pulls. Pulling uses the accessibility tree only: no browser JavaScript and no page HTML. A pull's label is the app and the element's kind ("Safari · Button"), never its title, because even a short title can be private (a link in a mail app is a subject line); your intent line says what the pull is. Point never reads titles, values or text content, and the inner elements carry no names, so a pull of an inbox or a form doesn't send what's written in it; the window title, web address (without its query) and screenshot are the exceptions, as with notes. Capture runs in the background and gives up after about a second and a half, keeping what it has. Without Screen Recording, a pull still saves, with no picture or palette.
+
+```markdown
+## Reference, not a bug: Pull 3 · Safari · Button “Sign up”
+Use this as inspiration. Match its feel with this project's own tokens and components; don't copy its markup, copy or images.
+Intent: the quiet rounded button
+From: Safari “Home” https://example.com/
+Size: 120×32 pt
+Palette: #1A73E8 61%, #FFFFFF 33%
+Screenshot: ~/.point/shots/pull_4f1c2a9b7d03.png
+```
 
 ## Exact source lines in SwiftUI
 
@@ -108,10 +125,12 @@ point serve                        # run the server without the app
 point pin --at 640,320 --comment "Too much padding"
 point inspect --at 640,320         # what Point sees at a screen point
 point pending --detail forensic
+point pull --at 640,320 --intent "the quiet rounded button"   # save a reference
+point pulls                        # list pulls as Markdown
 point resolve ann_123 --summary "Reduced to 12pt"
 ```
 
-Notes live in `~/.point/store.db` and screenshots in `~/.point/shots/`, readable only by you. The server listens on `127.0.0.1:4848` only.
+Notes and pulls live in `~/.point/store.db` and screenshots in `~/.point/shots/`, readable only by you. The server listens on `127.0.0.1:4848` only.
 
 Every request except `GET /health` needs `Authorization: Bearer <token>`. Point creates the token on first start in `~/.point/token` (mode 0600; with `POINT_STORE` set it is `<store file>.token` instead), and `point mcp` and the other commands read it from there. To use another token, for example for a server on another machine, set `POINT_TOKEN` for both the server and the client. Browsers are refused unless their exact origin is listed in `POINT_CORS_ORIGINS` (comma-separated, such as `http://localhost:5173`), and they still need the token. With `curl`: `curl -H "Authorization: Bearer $(cat ~/.point/token)" http://127.0.0.1:4848/pending`.
 
