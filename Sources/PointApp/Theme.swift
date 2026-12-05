@@ -21,34 +21,11 @@ enum Theme {
     static let exitDuration = 0.12
     static let acknowledged = Color.orange
     /// Pins, the draft marker and the hover ring wear the colour picked during onboarding.
-    static var pin: Color { PinColor.current.color }
+    @MainActor static var pin: Color { PinPalette.shared.color }
 
     /// Fades in while moving a few points; with Reduce Motion it only fades.
     static func rise(_ y: CGFloat, reduceMotion: Bool) -> AnyTransition {
         reduceMotion ? .opacity : .opacity.combined(with: .offset(y: y))
-    }
-}
-
-/// The pin colours on offer. Orange, green and red are left out: they mean "agent is on it",
-/// "resolved" and "waiting on you".
-enum PinColor: String, CaseIterable, Identifiable {
-    case blue, indigo, purple, teal, graphite
-
-    var id: String { rawValue }
-
-    var color: Color {
-        switch self {
-        case .blue: .blue
-        case .indigo: .indigo
-        case .purple: .purple
-        case .teal: .teal
-        case .graphite: Color(white: 0.5)
-        }
-    }
-
-    static var current: PinColor {
-        get { UserDefaults.standard.string(forKey: "pinColor").flatMap(PinColor.init) ?? .blue }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "pinColor") }
     }
 }
 

@@ -392,3 +392,57 @@ func sample(_ comment: String = "Button is misaligned") -> Annotation {
         #expect(PointCapture.SourceTag.parse(tag) == "/a/B.swift:3")
     }
 }
+
+@Suite struct PinColorTests {
+    /// Every pin colour must carry its white 11-point number at 4.5:1 and stay visible on black pages.
+    private func isPinSafe(_ c: HSB) -> Bool {
+        HSB.pinLuminance.contains(c.luminance) && c.contrastWithWhite >= 4.5 && c.contrastWithBlack >= 2.2
+    }
+
+    @Test func presetsAreSafeAsShipped() {
+        for p in PinPreset.allCases { #expect(isPinSafe(p.hsb), "\(p) luminance \(p.hsb.luminance)") }
+    }
+
+    @Test func anyColourIsMadeSafeKeepingItsHue() {
+        for h in stride(from: 0.0, to: 1.0, by: 0.05) {
+            for s in [0.0, 0.3, 0.7, 1.0] {
+                for b in [0.0, 0.2, 0.5, 0.8, 1.0] {
+                    let c = HSB(h: h, s: s, b: b).readable()
+                    #expect(isPinSafe(c), "h \(h) s \(s) b \(b) -> luminance \(c.luminance)")
+                    if s > 0, c.s > 0 { #expect(abs(c.h - HSB(h: h, s: s, b: b).h) < 0.001) }
+                }
+            }
+        }
+    }
+
+    @Test func safeColoursAreLeftAlone() {
+        let c = PinPreset.blue.hsb
+        #expect(c.readable() == c)
+    }
+
+    /// Stepping Tone lighter from a colour the safety check pinned (pure green) must keep moving,
+    /// not read its position back from the pinned colour and stay put.
+    @Test func toneKeepsMovingWhenTheColourIsPinned() {
+        var scale = ToneScale(nearest: HSB(hex: "#00FF00")!.readable())
+        let start = scale.position
+        for _ in 0..<40 { scale.step(by: -0.05) }
+        #expect(scale.position == 0)
+        #expect(scale.position < start)
+        #expect(isPinSafe(scale.color))
+        #expect(scale.color.s < HSB(hex: "#00FF00")!.readable().s)
+    }
+
+    @Test func greysGetAGreyScale() {
+        let scale = ToneScale(nearest: PinPreset.graphite.hsb)
+        #expect(scale.gray)
+        #expect(scale.color(at: 0).s == 0 && scale.color(at: 1).s == 0)
+    }
+
+    @Test func hexRoundTrips() {
+        #expect(HSB(hex: "#6E56CF")?.hex == "#6E56CF")
+        #expect(HSB(hex: "fff")?.hex == "#FFFFFF")
+        #expect(HSB(hex: "#12345") == nil)
+        #expect(HSB(hex: "zzzzzz") == nil)
+    }
+}
+

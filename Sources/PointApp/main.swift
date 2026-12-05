@@ -61,7 +61,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             toolbar.hide()
             board.showAll = false
             board.refresh()
-            onboardingPanel?.level = .popUpMenu
             mode.exclusive = false
             if [.pointing, .writing].contains(onboarding.practice) { onboarding.practice = .idle }
         }
@@ -165,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if onboardingPanel == nil {
             onboardingPanel = FloatingPanel(content: OnboardingView(model: model), size: CGSize(width: OnboardingView.width, height: OnboardingView.height))
+            onboardingPanel?.behaveLikeWindow()
         }
         guard let panel = onboardingPanel else { return }
         let screen = NSScreen.main?.visibleFrame ?? .zero
@@ -271,7 +271,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func showWelcome() {
         welcome.refresh()
         welcome.copied = false
-        if welcomePanel == nil { welcomePanel = FloatingPanel(content: WelcomeView(model: welcome), size: CGSize(width: 400, height: 360)) }
+        if welcomePanel == nil {
+            welcomePanel = FloatingPanel(content: WelcomeView(model: welcome), size: CGSize(width: 400, height: 360))
+            welcomePanel?.behaveLikeWindow()
+        }
         guard let panel = welcomePanel else { return }
         let screen = NSScreen.main?.visibleFrame ?? .zero
         let size = panel.fittingContentSize
@@ -323,7 +326,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // During the practice step the onboarding window becomes just another window to point at.
         // Only the practice button can be picked, so a missed click can't capture a real note.
         if onboarding.step == .practice, onboarding.practice != .fixed, onboardingPanel?.isVisible == true {
-            onboardingPanel?.level = .floating
             mode.exclusive = true
             if onboarding.practice == .idle { onboarding.practice = .pointing }
         }

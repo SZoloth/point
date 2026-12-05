@@ -23,9 +23,6 @@ final class OnboardingModel {
             onStepChange(step)
         }
     }
-    var pinColor = PinColor.current {
-        didSet { PinColor.current = pinColor }
-    }
 
     var accessibility = Inspector.isTrusted
     var screenRecording = CGPreflightScreenCaptureAccess()
@@ -136,7 +133,7 @@ struct OnboardingView: View {
         return HStack(spacing: 5) {
             ForEach(Array(steps.enumerated()), id: \.offset) { i, _ in
                 Capsule()
-                    .fill(i <= current ? model.pinColor.color : .white.opacity(0.15))
+                    .fill(i <= current ? PinPalette.shared.color : .white.opacity(0.15))
                     .frame(width: i == current ? 18 : 6, height: 6)
             }
         }
@@ -147,7 +144,7 @@ struct OnboardingView: View {
 
     @ViewBuilder private var content: some View {
         switch model.step {
-        case .welcome: WelcomeStep(model: model)
+        case .welcome: WelcomeStep()
         case .permissions: PermissionsStep(model: model)
         case .practice: PracticeStep(model: model)
         case .connect: ConnectStep(model: model)
@@ -218,50 +215,37 @@ private struct StepTitle: View {
 }
 
 private struct WelcomeStep: View {
-    @Bindable var model: OnboardingModel
-    @Namespace private var swatch
+    var palette = PinPalette.shared
+
+    /// Opening the custom editor folds the description away to make room.
+    private var editing: Bool { palette.choice == .custom }
 
     var body: some View {
         VStack(spacing: 14) {
             Spacer(minLength: 0)
-            HeroPin(color: model.pinColor.color)
-                .padding(.bottom, 6)
+            HeroPin(color: palette.color)
+                .scaleEffect(editing ? 0.7 : 1)
+                .frame(height: editing ? 64 : 90)
+                .padding(.bottom, editing ? 0 : 6)
             Text("Point").font(.system(size: 28, weight: .semibold))
-            Text("Point at anything on your Mac, say what's wrong, and your coding agent gets the note.")
-                .font(Theme.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 320)
+            if !editing {
+                Text("Point at anything on your Mac, say what's wrong, and your coding agent gets the note.")
+                    .font(Theme.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 320)
+                    .transition(.opacity)
+            }
             Spacer(minLength: 0)
             VStack(spacing: 10) {
                 Text("Pick a pin colour").font(Theme.caption.weight(.medium)).foregroundStyle(.secondary)
-                HStack(spacing: 12) {
-                    ForEach(PinColor.allCases) { c in
-                        Button {
-                            withAnimation(.spring(duration: 0.3, bounce: 0.25)) { model.pinColor = c }
-                        } label: {
-                            Circle().fill(c.color)
-                                .frame(width: 22, height: 22)
-                                .overlay {
-                                    if model.pinColor == c {
-                                        Circle().strokeBorder(.white, lineWidth: 2)
-                                            .padding(-4)
-                                            .matchedGeometryEffect(id: "ring", in: swatch)
-                                    }
-                                }
-                                .frame(width: 30, height: 30)
-                                .contentShape(.circle)
-                        }
-                        .buttonStyle(PressableStyle(pressedScale: 0.9))
-                        .accessibilityLabel(c.rawValue.capitalized)
-                        .accessibilityAddTraits(model.pinColor == c ? .isSelected : [])
-                    }
-                }
+                PinColorPicker()
             }
             .padding(.bottom, 4)
         }
         .frame(maxWidth: .infinity)
+        .animation(.spring(duration: 0.35, bounce: 0.2), value: editing)
     }
 }
 
@@ -599,8 +583,8 @@ private struct CardStep: View {
 
     var body: some View {
         ZStack {
-            MembershipCard(color: model.pinColor.color)
-            if burst { Confetti(colors: [model.pinColor.color, .white, model.pinColor.color.opacity(0.6), .yellow]) }
+            MembershipCard(color: PinPalette.shared.color)
+            if burst { Confetti(colors: [PinPalette.shared.color, .white, PinPalette.shared.color.opacity(0.6), .yellow]) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { if !reduceMotion { burst = true } }

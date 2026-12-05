@@ -80,6 +80,13 @@ final class FloatingPanel: NSPanel {
 
     override var canBecomeKey: Bool { true }
 
+    /// For the setup and onboarding windows: an ordinary window level, so the permission prompts
+    /// and System Settings they open come up in front, and the pointing overlay covers them.
+    func behaveLikeWindow() {
+        level = .normal
+        hidesOnDeactivate = false
+    }
+
     /// Orders the panel in and grows its content from `anchor`.
     func present(from anchor: UnitPoint) {
         generation += 1

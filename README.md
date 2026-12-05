@@ -29,7 +29,7 @@ open /Applications/Point.app
 
 The first time Point opens, it walks you through setup:
 
-1. Pick a pin colour.
+1. Pick a pin colour, or make your own with the hue and tone sliders, a hex value or the eyedropper. Point keeps every colour within a brightness range that stands out on light and dark pages and keeps the white number readable. The setup window has the same picker for later.
 2. Grant **Accessibility**, so Point can read elements, and optionally **Screen Recording**, so it can attach screenshots. macOS reopens Point after a Screen Recording grant, and setup picks up where it left off.
 3. Practise on a button that's out of line: press ⌥⇧A, click it, write a note, and watch a pretend agent fix it. The practice note never leaves the window.
 4. Copy the command that connects Claude Code. The step ticks itself when Claude Code connects. A second option also starts a Claude Code session that waits for your notes and fixes each one.
