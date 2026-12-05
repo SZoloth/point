@@ -155,7 +155,41 @@ public final class Store: @unchecked Sendable {
     /// Applies `change` and records one event. `change` runs under the store lock: it must not call back into the store.
     @discardableResult
     public func update(_ id: String, event: Event.Kind = .annotationUpdated, _ change: (inout Annotation) throws -> Void) throws -> Annotation {
+        try transaction { try updateUnlocked(id, event: event, change) }
+    }
+
+    /// Dismisses each note that is still open (and, if `unchanged` holds a version of it, still exactly that version)
+    /// in one transaction, and returns them as they were before. With `announce`, the batch's events are marked so a
+    /// webhook sends one `annotations.clear` in their place, in order with every other event.
+    @discardableResult
+    public func dismiss(_ ids: [String], by: String = "human", note: String? = nil, unchanged: [String: Annotation] = [:], announce: Bool = false) throws -> [Annotation] {
         try transaction {
+            var done: [Annotation] = []
+            let first = unpublished.count
+            for id in ids {
+                guard let row = try query("SELECT json FROM annotations WHERE id = ?", id).first else { continue }
+                let before = try decode(Annotation.self, row)
+                if before.status?.isClosed == true { continue }
+                if let version = unchanged[id], version != before { continue }
+                _ = try updateUnlocked(id, event: .annotationUpdated) { a in
+                    a.status = .dismissed
+                    a.resolvedBy = by
+                    if let note, !note.isEmpty {
+                        a.thread = (a.thread ?? []) + [ThreadMessage(role: by == "human" ? .human : .agent, content: note)]
+                    }
+                }
+                done.append(before)
+            }
+            if announce, !done.isEmpty {
+                for i in first..<unpublished.count { unpublished[i].clear = .member }
+                unpublished[unpublished.count - 1].clear = .last(done)
+            }
+            return done
+        }
+    }
+
+    private func updateUnlocked(_ id: String, event: Event.Kind, _ change: (inout Annotation) throws -> Void) throws -> Annotation {
+        do {
             guard let row = try query("SELECT json FROM annotations WHERE id = ?", id).first else { throw StoreError.notFound(id) }
             var a = try decode(Annotation.self, row)
             let before = a.status ?? .pending
@@ -198,7 +232,7 @@ public final class Store: @unchecked Sendable {
             guard let row = try query("SELECT json FROM annotations WHERE id = ?", id).first else { throw StoreError.notFound(id) }
             let a = try decode(Annotation.self, row)
             try run("DELETE FROM annotations WHERE id = ?", id)
-            try appendEvent(.annotationDeleted, sessionId: a.sessionId ?? "", payload: .deleted(DeletedNote(id: a.id)), page: a.url.flatMap(URL.init(string:)))
+            try appendEvent(.annotationDeleted, sessionId: a.sessionId ?? "", payload: .deleted(DeletedNote(id: a.id)), page: a.url.flatMap(URL.init(string:)), removed: a)
             return a
         }
         Self.removeScreenshot(of: a)
@@ -364,10 +398,11 @@ public final class Store: @unchecked Sendable {
     // MARK: SQLite plumbing (callers hold the lock)
 
     /// `page` is only used to route a deletion to streams filtered by domain; just its host and port are kept.
-    private func appendEvent(_ type: Event.Kind, sessionId: String, payload: Event.Payload, page: URL? = nil) throws {
+    private func appendEvent(_ type: Event.Kind, sessionId: String, payload: Event.Payload, page: URL? = nil, removed: Annotation? = nil) throws {
         try run("INSERT INTO events (session_id, created, json) VALUES (?, ?, '')", sessionId, Date().timeIntervalSince1970)
         let seq = Int(sqlite3_last_insert_rowid(db))
-        let event = Event(type: type, timestamp: ISO8601DateFormatter().string(from: Date()), sessionId: sessionId, sequence: seq, payload: payload, host: page?.host, port: page?.port)
+        var event = Event(type: type, timestamp: ISO8601DateFormatter().string(from: Date()), sessionId: sessionId, sequence: seq, payload: payload, host: page?.host, port: page?.port)
+        event.removed = removed
         try run("UPDATE events SET json = ? WHERE seq = ?", encode(event), seq)
         unpublished.append(event)
     }

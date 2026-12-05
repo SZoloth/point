@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var keyMonitors: [Any] = []
     /// Open notes at the last refresh, to notice the first one an agent resolves.
     private var lastOpen: Set<String> = []
+    private let webhook = WebhookSender(log: { log($0) })
 
     func applicationDidFinishLaunching(_ note: Notification) {
         do {
@@ -53,6 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         try? store.prune()
+        webhook.url = Prefs.webhookURL
+        webhook.autoSend = Prefs.webhookAutoSend
+        webhook.attach(to: store)
         board = PinBoard(store: store)
         startServer()
 
@@ -98,9 +102,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             tb.pinsHidden = board.hidden
             board.refresh()
         }
-        tb.onCopy = { [weak self] in (self?.copyOpen() ?? 0) > 0 }
+        tb.onCopy = { [weak self] in
+            guard let self else { return false }
+            let copied = copyOpen()
+            if copied == nil { showToast(copiedMessage(nil)) }
+            return (copied ?? 0) > 0
+        }
         tb.openIDs = { [weak self] in ((try? self?.store.open()) ?? []).map(\.id) }
-        tb.onClear = { [weak self] ids in self?.dismiss(ids) }
+        tb.onClear = { [weak self] ids in self?.clear(ids) }
+        tb.onSend = { [weak self] in self?.sendOpenNotes() }
         tb.onClose = { [weak self] in self?.mode.exit() }
         welcome.mcpCommand = mcpCommand
         welcome.onStart = { [weak self] in self?.hideWelcome(); self?.toggleAnnotate() }
@@ -165,6 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if editorDraft != Self.practiceDraft { markerNumber.value = open.count + 1 }
         celebrateFirstFix(open: Set(open.map(\.id)))
         toolbar.model.waiting = open.filter(\.needsReply).count
+        toolbar.model.canSend = webhook.url != nil && !webhook.autoSend
         if welcomePanel?.isVisible == true { welcome.refresh() }
     }
 
@@ -662,14 +673,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showToast(copiedMessage(copyOpen()))
     }
 
-    /// Copies every open note as Markdown and returns how many it copied.
-    private func copyOpen() -> Int {
+    /// Copies every open note as Markdown and returns how many it copied, or nil if the clipboard refused it.
+    private func copyOpen() -> Int? {
         let open = (try? store.open()) ?? []
         guard !open.isEmpty else { return 0 }
         let text = Markdown.render(open, detail: copyDetail, pulls: (try? store.pulls()) ?? [])
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        guard NSPasteboard.general.setString(text, forType: .string) else { return nil }
+        if Prefs.clearAfterSending { dismiss(open.map(\.id), unchanged: open) }
         return open.count
+    }
+
+    // MARK: Webhook
+
+    /// The toolbar's Clear: dismisses the notes and, with auto-send on, tells the webhook which ones went.
+    private func clear(_ ids: [String]) {
+        dismiss(ids, announce: webhook.autoSend)
+    }
+
+    /// Sends every open note as one `submit`, with the same Markdown Copy would give.
+    @objc private func sendOpenNotes() {
+        let open = (try? store.open()) ?? []
+        guard !open.isEmpty else { return showToast("No open notes to send.") }
+        let output = Markdown.render(open, detail: copyDetail, pulls: (try? store.pulls()) ?? [])
+        let ids = open.map(\.id)
+        showToast("Sending \(noteCount(open.count))…")
+        webhook.send(Webhook.body(.submit, url: nil, annotations: open, output: output)) { [weak self] outcome in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch outcome {
+                case .delivered:
+                    if Prefs.clearAfterSending { dismiss(ids, unchanged: open) }
+                    showToast("Sent \(noteCount(ids.count)).", symbol: "checkmark.circle.fill")
+                case .rejected(let status):
+                    showToast("The webhook refused the notes (HTTP \(status)).")
+                case .failed(let reason):
+                    showToast("Couldn't reach the webhook: \(reason)")
+                }
+            }
+        }
+    }
+
+    @objc private func setWebhookURL() {
+        let alert = NSAlert()
+        alert.messageText = "Webhook URL"
+        alert.informativeText = "Point posts notes here as JSON, in the same format Agentation uses. Leave it empty to turn webhooks off."
+        let field = NSTextField(string: webhook.url?.absoluteString ?? "")
+        field.placeholderString = "https://example.com/hooks/point"
+        field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            webhook.url = nil
+            Prefs.webhookURL = nil
+            refresh()
+            return showToast("Webhooks are off.")
+        }
+        guard let url = Webhook.url(text) else { return showToast("That isn't an http or https address.") }
+        webhook.url = url
+        Prefs.webhookURL = url
+        refresh()
+        showToast(webhook.autoSend ? "Point sends every note change to \(url.host ?? "it")." : "Saved. Send notes from the menu or the toolbar.")
+    }
+
+    @objc private func toggleWebhookAutoSend() {
+        webhook.autoSend.toggle()
+        Prefs.webhookAutoSend = webhook.autoSend
+        refresh()
+    }
+
+    @objc private func toggleClearAfterSending() {
+        Prefs.clearAfterSending.toggle()
+    }
+
+    private func webhookMenu(open: Int) -> NSMenuItem {
+        let parent = NSMenuItem(title: "Webhook", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        if let url = webhook.url {
+            let to = NSMenuItem(title: "Sends to \(url.host ?? url.absoluteString)", action: nil, keyEquivalent: "")
+            to.isEnabled = false
+            sub.addItem(to)
+        }
+        sub.addItem(item(webhook.url == nil ? "Set URL…" : "Change URL…", #selector(setWebhookURL)))
+        let auto = item("Send every change automatically", #selector(toggleWebhookAutoSend))
+        auto.state = webhook.autoSend ? .on : .off
+        if webhook.url == nil { auto.action = nil }
+        sub.addItem(auto)
+        let send = item("Send open notes now (\(open))", #selector(sendOpenNotes))
+        if webhook.url == nil || open == 0 { send.action = nil }
+        sub.addItem(send)
+        parent.submenu = sub
+        return parent
     }
 
     /// How much the Copy action includes. Agents reading over MCP get every field whatever this says.
@@ -694,12 +793,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mi.state = d == copyDetail ? .on : .off
             sub.addItem(mi)
         }
+        sub.addItem(.separator())
+        let clear = item("Clear notes after copying or sending", #selector(toggleClearAfterSending))
+        clear.state = Prefs.clearAfterSending ? .on : .off
+        sub.addItem(clear)
         parent.submenu = sub
         return parent
     }
 
-    private func copiedMessage(_ count: Int) -> String {
-        count == 0 ? "No open notes to copy." : "Copied \(noteCount(count))."
+    private func copiedMessage(_ count: Int?) -> String {
+        guard let count else { return "Couldn't copy: the clipboard refused the notes." }
+        return count == 0 ? "No open notes to copy." : "Copied \(noteCount(count))."
     }
 
     // MARK: Menu
@@ -711,6 +815,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item(pullMode.isActive ? "Stop pulling" : "Start pulling", #selector(togglePull), key: "p"))
         menu.addItem(item("Copy notes as Markdown (\(open.count))", #selector(copyOpenNotes), key: "c"))
         menu.addItem(copyDetailMenu())
+        menu.addItem(webhookMenu(open: open.count))
         menu.addItem(item(board.hidden ? "Show pins" : "Hide pins", #selector(togglePins)))
         menu.addItem(pullsMenu())
         menu.addItem(.separator())
@@ -803,9 +908,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func togglePins() { toolbar.model.onTogglePins() }
 
-    private func dismiss(_ ids: [String]) {
-        for id in ids { _ = try? store.setStatus(id, .dismissed, by: "human", note: "Cleared by the person", onlyIfOpen: true) }
+    /// Dismisses the notes that are still open and returns them as they were. With `unchanged`, a note is
+    /// dismissed only if it is still exactly the version given, so one edited since it was sent stays open.
+    /// `announce`: tell the webhook, as one `annotations.clear` in order with the other note events.
+    @discardableResult
+    private func dismiss(_ ids: [String], unchanged: [Annotation] = [], announce: Bool = false) -> [Annotation] {
+        let versions = Dictionary(unchanged.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let done = (try? store.dismiss(ids, note: "Cleared by the person", unchanged: versions, announce: announce)) ?? []
         refresh()
+        return done
     }
 
     /// A short message above the toolbar's spot, bottom right, away from the content you're pointing at.
@@ -827,6 +938,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.present(from: .bottom)
         toast = panel
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak panel] in panel?.dismiss() }
+    }
+}
+
+/// Preferences kept between launches.
+@MainActor enum Prefs {
+    static var webhookURL: URL? {
+        get { UserDefaults.standard.string(forKey: "webhookURL").flatMap(Webhook.url) }
+        set { UserDefaults.standard.set(newValue?.absoluteString, forKey: "webhookURL") }
+    }
+    static var webhookAutoSend: Bool {
+        get { UserDefaults.standard.bool(forKey: "webhookAutoSend") }
+        set { UserDefaults.standard.set(newValue, forKey: "webhookAutoSend") }
+    }
+    /// Agentation's "clear on copy/send": notes you hand off leave the screen.
+    static var clearAfterSending: Bool {
+        get { UserDefaults.standard.bool(forKey: "clearAfterSending") }
+        set { UserDefaults.standard.set(newValue, forKey: "clearAfterSending") }
     }
 }
 
