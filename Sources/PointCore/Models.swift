@@ -222,6 +222,19 @@ public struct Event: Codable, Sendable {
     /// Where a deleted note's page was, so streams filtered by domain still carry the deletion.
     public var host: String?
     public var port: Int?
+    /// A deleted note as it was, for listeners in this process only (webhooks). It is never stored or streamed,
+    /// so the event log and server-sent events keep holding only the id.
+    public var removed: Annotation? = nil
+    /// Set on the events of a bulk clear, in this process only: webhooks send one `annotations.clear`
+    /// at the last of them instead of an update for each.
+    public var clear: Clear? = nil
+
+    public enum Clear: Sendable {
+        case member
+        case last([Annotation])
+    }
+
+    enum CodingKeys: String, CodingKey { case type, timestamp, sessionId, sequence, payload, host, port }
 
     public enum Payload: Codable, Sendable {
         case annotation(Annotation)

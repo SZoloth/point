@@ -77,6 +77,14 @@ do {
         let store = try Store()
         try? store.prune()
         let server = try HTTPServer(store: store, port: port)
+        // Every note change goes to POINT_WEBHOOK_URL, as Point.app does with auto-send on.
+        let webhook = WebhookSender(log: { FileHandle.standardError.write(Data("\($0)\n".utf8)) })
+        if let raw = ProcessInfo.processInfo.environment["POINT_WEBHOOK_URL"] {
+            guard let url = Webhook.url(raw) else { fail("POINT_WEBHOOK_URL must be an http or https address") }
+            webhook.url = url
+            webhook.autoSend = true
+            webhook.attach(to: store)
+        }
         try server.start()
         FileHandle.standardError.write(Data("point server on http://127.0.0.1:\(server.port), token in \(Store.tokenFile().path)\n".utf8))
         dispatchMain()

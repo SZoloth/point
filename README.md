@@ -14,7 +14,7 @@ It does for native Mac apps what [Agentation](https://www.agentation.com) does f
 | Finds elements through | The DOM and React fiber tree | The macOS Accessibility API |
 | Source location | React component tree | `file:line` from the `.point()` modifier in SwiftUI |
 | Install in your app | Required | Optional (only for exact source lines) |
-| Agent connection | MCP, HTTP, webhooks | MCP, HTTP, server-sent events |
+| Agent connection | MCP, HTTP, webhooks | MCP, HTTP, server-sent events, webhooks |
 
 ## Install
 
@@ -60,6 +60,16 @@ While you point, a toolbar in the bottom-right corner shows how many notes are o
 Click a pin to read the agent's replies, answer them, mark the note resolved, or reopen it. Replies arrive while the thread is open.
 
 Then ask your agent: *"Address my Point notes."*
+
+### Webhooks
+
+Set a URL under **Webhook → Set URL…** in the menu bar menu, and Point posts your notes there as JSON in the same format as [Agentation's webhooks](https://www.agentation.com/webhooks), so a receiver written for Agentation works unchanged. Every request carries `annotation.add`, `annotation.update`, `annotation.delete`, `annotations.clear` or `submit` in its `event` field.
+
+- With **Send every change automatically** on, each new, edited, resolved or deleted note goes out as it happens, and the toolbar's Clear sends `annotations.clear`.
+- With it off, nothing goes out until you press the toolbar's paper plane or **Send open notes now**, which sends one `submit` holding every open note and the same Markdown Copy gives.
+- **Copy detail → Clear notes after copying or sending** dismisses the notes you hand off, whether you copy them or send them.
+
+Network errors, timeouts, 429 and 5xx answers are retried three times with backoff, honouring `Retry-After`. Every attempt carries the same `X-Point-Delivery-Id` (also sent as `X-Agentation-Delivery-Id`), so a receiver can drop duplicates. Pending deliveries live in memory and are lost if Point quits. Replies in a thread aren't sent.
 
 ## Note format your agent receives
 
@@ -122,6 +132,7 @@ Accessibility coverage varies by app. In a probe of 11 apps (`scripts/ax-probe.s
 
 ```sh
 point serve                        # run the server without the app
+POINT_WEBHOOK_URL=https://example.com/hook point serve   # and send every note change there
 point pin --at 640,320 --comment "Too much padding"
 point inspect --at 640,320         # what Point sees at a screen point
 point pending --detail forensic
@@ -134,7 +145,7 @@ Notes and pulls live in `~/.point/store.db` and screenshots in `~/.point/shots/`
 
 Every request except `GET /health` needs `Authorization: Bearer <token>`. Point creates the token on first start in `~/.point/token` (mode 0600; with `POINT_STORE` set it is `<store file>.token` instead), and `point mcp` and the other commands read it from there. To use another token, for example for a server on another machine, set `POINT_TOKEN` for both the server and the client. Browsers are refused unless their exact origin is listed in `POINT_CORS_ORIGINS` (comma-separated, such as `http://localhost:5173`), and they still need the token. With `curl`: `curl -H "Authorization: Bearer $(cat ~/.point/token)" http://127.0.0.1:4848/pending`.
 
-Point itself sends nothing anywhere. An agent you connect may send notes and pictures to its model provider.
+Point itself sends nothing anywhere unless you set a webhook, which receives your notes' text and details (screenshots stay on your Mac; only their file paths go). An agent you connect may send notes and pictures to its model provider.
 
 ## Credits
 
