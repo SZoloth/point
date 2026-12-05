@@ -230,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             title: "Button “Save”",
             source: "ProfileView.swift:14",
             details: ["Practice: this note stays on your Mac"],
-            onSave: { [weak self] text, _, _ in
+            onSave: { [weak self] text in
                 guard let self, editorDraft == Self.practiceDraft else { return }
                 closeEditor()
                 mode.exit()
@@ -388,12 +388,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 title: title,
                 source: draft.sourceFile.map { URL(fileURLWithPath: $0).lastPathComponent },
                 details: details,
-                onSave: { [weak self] text, intent, severity in
+                onSave: { [weak self] text in
                     guard let self, editorDraft == draft.id else { return }
                     var a = draft
                     a.comment = text
-                    a.intent = intent
-                    a.severity = severity
                     save(a)
                 },
                 onCancel: { [weak self] in
