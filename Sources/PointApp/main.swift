@@ -52,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mode.onPick = { [weak self] p in self?.pick(at: p) }
         mode.override = { [weak self] p in
             guard let rect = self?.practiceRect(), rect.insetBy(dx: -3, dy: -3).contains(p) else { return nil }
-            return Target(frame: rect, name: "Button “Save” · ProfileView.swift:14")
+            return Target(frame: rect, name: "\(OnboardingModel.practiceTitle) · \(OnboardingModel.practiceSource)")
         }
         PinState.shared.onPinHover = { [weak self] in self?.mode.clearHover() }
         mode.onExit = { [weak self] in
@@ -215,20 +215,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The practice Save button in global top-left coordinates, while the practice step is on screen.
     private func practiceRect() -> CGRect? {
-        guard onboarding.step == .practice, onboarding.practice != .fixed, let panel = onboardingPanel, panel.isVisible else { return nil }
+        guard onboarding.step == .practice, onboarding.practice != .sent, let panel = onboardingPanel, panel.isVisible else { return nil }
         let r = onboarding.practiceButton
         guard r.width > 0 else { return nil }
         return CGRect(x: panel.frame.minX + r.minX, y: Geometry.primaryHeight - panel.frame.maxY + r.minY, width: r.width, height: r.height)
     }
 
     /// Clicking the practice button opens the real editor, but the note stays on this Mac:
-    /// a pretend agent answers it inside the onboarding window.
+    /// the onboarding window shows what an agent would have received.
     private func practicePick(at point: CGPoint) {
         mode.suspend()
         onboarding.practice = .writing
         let view = NoteEditor(
-            title: "Button “Save”",
-            source: "ProfileView.swift:14",
+            title: OnboardingModel.practiceTitle,
+            source: OnboardingModel.practiceSource,
             details: ["Practice: this note stays on your Mac"],
             onSave: { [weak self] text in
                 guard let self, editorDraft == Self.practiceDraft else { return }
@@ -336,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toolbar.show()
         // During the practice step the onboarding window becomes just another window to point at.
         // Only the practice button can be picked, so a missed click can't capture a real note.
-        if onboarding.step == .practice, onboarding.practice != .fixed, onboardingPanel?.isVisible == true {
+        if onboarding.step == .practice, onboarding.practice != .sent, onboardingPanel?.isVisible == true {
             mode.exclusive = true
             if onboarding.practice == .idle { onboarding.practice = .pointing }
         }

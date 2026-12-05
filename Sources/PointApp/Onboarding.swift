@@ -3,8 +3,8 @@ import CoreGraphics
 import SwiftUI
 import PointCapture
 
-/// First launch: pick a pin colour, grant permissions, point at a broken button and watch it get
-/// fixed, connect an agent, and get a card. Progress is saved, because granting Screen Recording
+/// First launch: pick a pin colour, grant permissions, point at a button and see what an agent
+/// would receive, connect an agent, and get a card. Progress is saved, because granting Screen Recording
 /// makes macOS reopen the app halfway through.
 @MainActor @Observable
 final class OnboardingModel {
@@ -12,10 +12,14 @@ final class OnboardingModel {
         case welcome, permissions, practice, connect, done
     }
 
-    /// The practice run, in order: waiting for ⌥⇧A, pointing, writing the note, the agent working, fixed.
+    /// The practice run, in order: waiting for ⌥⇧A, pointing, writing the note, sent.
     enum Practice: Equatable {
-        case idle, pointing, writing, sent, fixed
+        case idle, pointing, writing, sent
     }
+
+    /// What the practice button is called in the editor and in the preview of the note.
+    static let practiceTitle = "Button “Save”"
+    static let practiceSource = "ProfileView.swift:14"
 
     var step: Step {
         didSet {
@@ -87,14 +91,10 @@ final class OnboardingModel {
         withAnimation(Theme.enter) { step = next }
     }
 
-    /// The person saved their practice note. A pretend agent picks it up and fixes the button.
+    /// The person saved their practice note. It stays on this Mac; the step shows what an agent would get.
     func practiceSent(_ text: String) {
         practiceNote = text
         withAnimation(Theme.enter) { practice = .sent }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
-            guard let self, practice == .sent else { return }
-            withAnimation(.spring(duration: 0.5, bounce: 0.3)) { practice = .fixed }
-        }
     }
 
     func finish() {
@@ -177,12 +177,12 @@ struct OnboardingView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.accessibility)
             case .practice:
-                if model.practice != .fixed {
+                if model.practice != .sent {
                     PillButton(title: "Skip") { model.go(.connect) }
                 }
                 PillButton(title: "Continue", prominent: true) { model.go(.connect) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(model.practice != .fixed)
+                    .disabled(model.practice != .sent)
             case .connect:
                 PillButton(title: model.agentName == nil ? "Later" : "Continue", prominent: model.agentName != nil) { model.go(.done) }
                     .keyboardShortcut(.defaultAction)
@@ -399,30 +399,28 @@ private struct PracticeStep: View {
             HStack(spacing: 6) {
                 Text("Press").foregroundStyle(.secondary)
                 ForEach(["⌥", "⇧", "A"], id: \.self) { Keycap(key: $0, lit: model.held.contains($0)) }
-                Text("then click the button that looks off.").foregroundStyle(.secondary)
+                Text("then click Save.").foregroundStyle(.secondary)
             }
             .font(Theme.body)
         case .idle:
             HStack(spacing: 8) {
                 PillButton(title: "Start pointing", prominent: true, action: model.onStartPointing)
-                Text("then click the button that looks off.").font(Theme.body).foregroundStyle(.secondary)
+                Text("then click Save.").font(Theme.body).foregroundStyle(.secondary)
             }
         case .pointing:
-            Text("Now click the button that looks off.").font(Theme.body).foregroundStyle(.secondary)
+            Text("Now click Save.").font(Theme.body).foregroundStyle(.secondary)
         case .writing:
-            Text("Say what's wrong, then press Return.").font(Theme.body).foregroundStyle(.secondary)
-        case .sent, .fixed:
-            AgentBubble(fixed: model.practice == .fixed)
+            Text("Say what you'd change, then press Return.").font(Theme.body).foregroundStyle(.secondary)
+        case .sent:
+            NotePreview(note: model.practiceNote, withPicture: model.screenRecording)
+                .transition(.opacity.combined(with: .offset(y: 6)))
         }
     }
 }
 
-/// A small settings card with one thing wrong: Save sits off the edge the fields line up on.
+/// A small profile card to practise on.
 private struct PracticeCard: View {
     @Bindable var model: OnboardingModel
-
-    private var fixed: Bool { model.practice == .fixed }
-    private static let misalignment = CGSize(width: 9, height: 6)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -437,39 +435,21 @@ private struct PracticeCard: View {
                     .padding(.horizontal, 12)
                     .frame(height: 24)
                     .background(.blue, in: .rect(cornerRadius: 6, style: .continuous))
-                    .overlay(alignment: .topLeading) { practicePin }
-                    .offset(fixed ? .zero : Self.misalignment)
-                    // Offsets don't move a view's frame, so the reported frame adds it back.
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
-                        model.practiceButton = $0.offsetBy(dx: Self.misalignment.width, dy: Self.misalignment.height)
+                    .overlay(alignment: .topLeading) {
+                        if model.practice == .sent {
+                            PinFace(number: 1, color: Theme.pin)
+                                .offset(x: -10, y: -10)
+                                .transition(.scale.combined(with: .opacity))
+                        }
                     }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.practiceButton = $0 }
             }
         }
         .padding(14)
         .background(.white.opacity(0.05), in: .rect(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.08), lineWidth: 0.5))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Practice card: a profile form whose Save button is out of line")
-    }
-
-    @ViewBuilder private var practicePin: some View {
-        if model.practice == .sent || model.practice == .fixed {
-            Group {
-                if fixed {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 9, weight: .heavy))
-                        .foregroundStyle(.white)
-                        .frame(width: Theme.pinSize, height: Theme.pinSize)
-                        .background(.green, in: .circle)
-                        .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
-                        .transition(.scale.combined(with: .opacity))
-                } else {
-                    PinFace(number: 1, color: Theme.pin)
-                        .transition(.scale.combined(with: .opacity))
-                }
-            }
-            .offset(x: -10, y: -10)
-        }
+        .accessibilityLabel("Practice card: a profile form with a Save button")
     }
 
     private func field(_ label: String, _ value: String) -> some View {
@@ -482,46 +462,33 @@ private struct PracticeCard: View {
     }
 }
 
-/// What the pretend agent says: working, then what it changed.
-private struct AgentBubble: View {
-    let fixed: Bool
+/// Exactly what an agent would get from the practice note: the element, its file, your words,
+/// and a picture when Screen Recording is on.
+private struct NotePreview: View {
+    let note: String
+    let withPicture: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Agent").font(Theme.caption.weight(.semibold)).foregroundStyle(.secondary)
-            if fixed {
-                Text("Lined Save up with the fields.")
-                    .font(Theme.body)
-                    .transition(.opacity)
-            } else {
-                TypingDots().transition(.opacity)
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Your agent gets").font(Theme.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text("“\(note)”")
+                .font(Theme.body)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Text("\(OnboardingModel.practiceTitle) · \(OnboardingModel.practiceSource)")
+                    .font(Theme.mono)
+                if withPicture {
+                    Label("Picture", systemImage: "photo")
+                        .font(Theme.caption)
+                }
             }
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.white.opacity(0.06), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
-        .animation(Theme.enter, value: fixed)
-    }
-}
-
-private struct TypingDots: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 4) {
-                ForEach(0..<3) { i in
-                    Circle()
-                        .fill(.secondary)
-                        .frame(width: 6, height: 6)
-                        .opacity(reduceMotion ? 0.6 : 0.3 + 0.7 * max(0, sin((t * 5) - Double(i) * 0.8)))
-                }
-            }
-            .frame(height: 17)
-        }
-        .accessibilityLabel("Agent is working")
     }
 }
 
