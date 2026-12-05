@@ -50,12 +50,15 @@ Any MCP client works the same way: run `point mcp` as a stdio server.
 |---|---|
 | ⌥⇧A | Start or stop pointing |
 | Click | Pin a note to the highlighted element |
+| Drag | Pin one note to every element inside the rectangle |
 | Return / Shift-Return | Save the note / new line |
 | Esc or right-click | Stop pointing |
 | ⌥⇧C | Copy every open note as Markdown |
 | ⌥⇧P | Start or stop pulling (see below) |
 
 While you point, a toolbar in the bottom-right corner shows how many notes are open. Its buttons hide the pins, copy the notes as Markdown for pasting into a chat, clear them all (it asks first), and stop pointing. Point never touches your clipboard unless you ask it to.
+
+A drag pins one note to everything inside the rectangle: the note lists each element by name, path and source line, and its pin is a rounded square instead of a circle. It is marked `isMultiSelect`, as Agentation marks its drag selections.
 
 Click a pin to read the agent's replies, answer them, mark the note resolved, or reopen it. Replies arrive while the thread is open.
 
@@ -134,6 +137,7 @@ Accessibility coverage varies by app. In a probe of 11 apps (`scripts/ax-probe.s
 point serve                        # run the server without the app
 POINT_WEBHOOK_URL=https://example.com/hook point serve   # and send every note change there
 point pin --at 640,320 --comment "Too much padding"
+point pin --rect 400,300,240,60 --comment "These don't line up"   # every element in a rectangle
 point inspect --at 640,320         # what Point sees at a screen point
 point pending --detail forensic
 point pull --at 640,320 --intent "the quiet rounded button"   # save a reference

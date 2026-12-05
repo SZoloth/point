@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var dockGeneration = 0
     /// Bumped whenever pull mode ends or a new capture starts, so a result from an older capture is dropped.
     private var captureGeneration = 0
+    /// The same for notes: bumped by each pick and when pointing stops.
+    private var noteGeneration = 0
     private static let captureBudget: TimeInterval = 1.5
     private var board: PinBoard!
     private var editor: FloatingPanel?
@@ -67,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         mode.onPick = { [weak self] p in self?.pick(at: p) }
+        mode.onRegion = { [weak self] r in self?.pick(at: CGPoint(x: r.minX, y: r.minY), region: r) }
         mode.override = { [weak self] p in
             guard let rect = self?.practiceRect(), rect.insetBy(dx: -3, dy: -3).contains(p) else { return nil }
             return Target(frame: rect, name: "\(OnboardingModel.practiceTitle) · \(OnboardingModel.practiceSource)")
@@ -87,6 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         PinState.shared.onPinHover = { [weak self] in self?.mode.clearHover() }
         mode.onExit = { [weak self] in
             guard let self else { return }
+            // A capture still running belongs to nobody now.
+            noteGeneration += 1
             discardDraftShot()
             closeEditor()
             toolbar.hide()
@@ -544,7 +549,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func pick(at point: CGPoint) {
+    /// Captures what was clicked, or with `region` everything a drag selected, and opens the note editor.
+    private func pick(at point: CGPoint, region: CGRect? = nil) {
         if let rect = practiceRect(), rect.insetBy(dx: -3, dy: -3).contains(point) {
             practicePick(at: point)
             return
@@ -565,67 +571,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 board.revealThread()
                 return
             }
-            let draft: Annotation
-            do {
-                draft = try Pinner.annotation(at: point, comment: "")
-            } catch {
-                log("pick failed: \(error)")
-                showToast("\(error)")
-                toolbar.reveal()
-                board.revealThread()
-                mode.resume()
-                return
+            noteGeneration += 1
+            let generation = noteGeneration
+            let budget = Date().addingTimeInterval(Self.captureBudget)
+            // Off the main thread, so a slow app can't freeze Point; Esc still works while it runs.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result { try region.map { try Pinner.annotation(in: $0, comment: "", deadline: budget) } ?? Pinner.annotation(at: point, comment: "") }
+                Task { @MainActor [self] in
+                    guard generation == noteGeneration, mode.isActive else {
+                        if case .success(let late) = result { Store.removeScreenshot(of: late) }
+                        return
+                    }
+                    switch result {
+                    case .failure(let error):
+                        log("pick failed: \(error)")
+                        showToast("\(error)")
+                        toolbar.reveal()
+                        board.revealThread()
+                        mode.resume()
+                    case .success(let draft):
+                        showNoteEditor(draft, at: region == nil ? point : Self.pinPoint(of: draft) ?? point)
+                    }
+                }
             }
-            let n = draft.native
-            let name = n?.label ?? n?.title ?? n?.identifier
-            let role = n?.role.replacingOccurrences(of: "AX", with: "") ?? draft.element
-            let title = name.map { "\(role) “\($0)”" } ?? role
-            let details = [
-                [n?.appName, n?.windowTitle].compactMap { $0 }.joined(separator: " · "),
-                draft.sourceFile,
-                draft.elementPath,
-                draft.native?.screenshot == nil ? "No screenshot: Screen Recording is off for Point" : nil,
-            ].compactMap { $0 }.filter { !$0.isEmpty }
-            let view = NoteEditor(
-                title: title,
-                source: draft.sourceFile.map { URL(fileURLWithPath: $0).lastPathComponent },
-                details: details,
-                screenshot: draft.native?.screenshot,
-                onSave: { [weak self] text in
-                    guard let self, editorDraft == draft.id else { return }
-                    var a = draft
-                    a.comment = text
-                    if draftShot == nil { a.native?.screenshot = nil }
-                    save(a)
-                },
-                onCancel: { [weak self] in
-                    guard let self, editorDraft == draft.id else { return }
-                    discardDraftShot()
-                    closeEditor()
-                    mode.resume()
-                    board.refresh()
-                },
-                onRemoveScreenshot: { [weak self] in
-                    guard let self, editorDraft == draft.id else { return }
-                    discardDraftShot()
-                })
-            toolbar.reveal()
-            board.revealThread()
-            discardDraftShot()
-            closeEditor()
-            draftShot = draft.native?.screenshot == nil ? nil : draft
-            markerNumber.value = ((try? store.open().count) ?? 0) + 1
-            showMarker(at: point)
-            let panel = FloatingPanel(content: view, size: CGSize(width: 300, height: 160))
-            panel.show(at: point)
-            editor = panel
-            editorDraft = draft.id
         }
+    }
+
+    /// Where a note's pin sits on screen: AFS keeps x as % of the window's width and y as points from its top.
+    private static func pinPoint(of a: Annotation) -> CGPoint? {
+        guard let win = a.native?.windowFrame else { return nil }
+        return CGPoint(x: win.x + a.x / 100 * win.width, y: win.y + a.y)
+    }
+
+    private func showNoteEditor(_ draft: Annotation, at point: CGPoint) {
+        let n = draft.native
+        let name = n?.label ?? n?.title ?? n?.identifier
+        let role = n?.role.replacingOccurrences(of: "AX", with: "") ?? draft.element
+        let title = draft.isMultiSelect == true ? "\(draft.element) in \(name.map { "\(role) “\($0)”" } ?? role)" : name.map { "\(role) “\($0)”" } ?? role
+        let details = [
+            [n?.appName, n?.windowTitle].compactMap { $0 }.joined(separator: " · "),
+            draft.sourceFile,
+            draft.elementPath,
+            draft.native?.screenshot == nil ? "No screenshot: Screen Recording is off for Point" : nil,
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        let view = NoteEditor(
+            title: title,
+            source: draft.sourceFile.map { URL(fileURLWithPath: $0).lastPathComponent },
+            details: details,
+            screenshot: draft.native?.screenshot,
+            onSave: { [weak self] text in
+                guard let self, editorDraft == draft.id else { return }
+                var a = draft
+                a.comment = text
+                if draftShot == nil { a.native?.screenshot = nil }
+                save(a)
+            },
+            onCancel: { [weak self] in
+                guard let self, editorDraft == draft.id else { return }
+                discardDraftShot()
+                closeEditor()
+                mode.resume()
+                board.refresh()
+            },
+            onRemoveScreenshot: { [weak self] in
+                guard let self, editorDraft == draft.id else { return }
+                discardDraftShot()
+            })
+        toolbar.reveal()
+        board.revealThread()
+        discardDraftShot()
+        closeEditor()
+        draftShot = draft.native?.screenshot == nil ? nil : draft
+        markerNumber.value = ((try? store.open().count) ?? 0) + 1
+        showMarker(at: point, multi: draft.isMultiSelect == true)
+        let panel = FloatingPanel(content: view, size: CGSize(width: 300, height: 160))
+        panel.show(at: point)
+        editor = panel
+        editorDraft = draft.id
     }
 
     /// Marks the spot you clicked while you write, so you can see which element the note is for.
     /// It shows the number the note will get, so the pin that replaces it reads as the same object.
-    private func showMarker(at point: CGPoint) {
+    private func showMarker(at point: CGPoint, multi: Bool = false) {
         let side = Theme.pinSize + PinPanel.margin * 2
         let p = NSPanel(contentRect: CGRect(x: point.x - side / 2, y: Geometry.primaryHeight - point.y - side / 2, width: side, height: side),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -633,7 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.backgroundColor = .clear
         p.isOpaque = false
         p.ignoresMouseEvents = true
-        p.contentView = NSHostingView(rootView: PendingMarker(number: markerNumber).frame(width: side, height: side))
+        p.contentView = NSHostingView(rootView: PendingMarker(number: markerNumber, multi: multi).frame(width: side, height: side))
         p.orderFrontRegardless()
         marker = p
     }

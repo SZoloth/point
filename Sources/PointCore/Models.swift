@@ -274,3 +274,67 @@ public enum JSON {
     }()
     public static let decoder = JSONDecoder()
 }
+
+/// One element a drag selected, as a note lists it.
+public struct Selection: Sendable, Equatable {
+    public var name: String
+    public var path: String
+    public var source: String?
+    public init(name: String, path: String, source: String? = nil) {
+        self.name = name
+        self.path = path
+        self.source = source
+    }
+}
+
+extension Annotation {
+    /// Paths that share a beginning, written once: `window > group > {button#save, button#cancel}`.
+    static func sharedPath(_ paths: [String]) -> String {
+        let split = paths.map { $0.components(separatedBy: " > ") }
+        guard split.count > 1, var common = split.first else { return paths.joined(separator: ", ") }
+        for p in split.dropFirst() {
+            var n = 0
+            while n < min(common.count, p.count), common[n] == p[n] { n += 1 }
+            common = Array(common.prefix(n))
+        }
+        // Keep at least one segment of each path after the shared part.
+        while !common.isEmpty, split.contains(where: { $0.count <= common.count }) { common.removeLast() }
+        guard !common.isEmpty else { return paths.joined(separator: ", ") }
+        let rests = split.map { $0.dropFirst(common.count).joined(separator: " > ") }
+        return common.joined(separator: " > ") + " > {" + rests.joined(separator: ", ") + "}"
+    }
+
+    /// This note (built for the selection's container) turned into a drag-selection note: AFS `isMultiSelect`,
+    /// `element` saying how many, every element's path, their names in `nearbyElements`, the region as the box,
+    /// and the source lines they share. With nothing named inside, the container itself is the selection.
+    /// `complete` false means capture stopped early (too many elements, or out of time): the count says "N+".
+    /// The container's own text (its selection, value and nearby text) is dropped: it can come from anywhere
+    /// in the window, not just the rectangle.
+    public func selecting(_ picked: [Selection], region: Rect, complete: Bool = true) -> Annotation {
+        var a = self
+        a.isMultiSelect = true
+        a.selectedText = nil
+        a.nearbyText = nil
+        a.native?.value = nil
+        a.nearbyElements = nil
+        a.native?.screenFrame = region
+        if let win = native?.windowFrame {
+            a.boundingBox = Rect(x: region.x - win.x, y: region.y - win.y, width: region.width, height: region.height)
+        }
+        guard !picked.isEmpty else {
+            // Nothing listed because capture stopped early: say so rather than pass the area off as the selection.
+            if !complete {
+                a.element = "Elements Point couldn't list"
+                a.nearbyElements = "Point ran out of time before listing them"
+            }
+            return a
+        }
+        a.element = complete ? (picked.count == 1 ? "1 element" : "\(picked.count) elements") : "\(picked.count)+ elements"
+        a.elementPath = Self.sharedPath(picked.map(\.path))
+        a.nearbyElements = picked.map(\.name).joined(separator: "; ") + (complete ? "" : "; and more Point didn't list")
+        var sources: [String] = []
+        for s in picked.compactMap(\.source) where !sources.contains(s) { sources.append(s) }
+        a.sourceFile = sources.isEmpty ? sourceFile : sources.joined(separator: ", ")
+        return a
+    }
+}
