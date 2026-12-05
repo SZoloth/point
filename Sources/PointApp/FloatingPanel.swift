@@ -143,3 +143,11 @@ final class FloatingPanel: NSPanel {
         return UnitPoint(x: unit((p.x - frame.minX) / frame.width), y: unit((frame.maxY - p.y) / frame.height))
     }
 }
+
+extension View {
+    /// Drags the window from any spot that isn't a control. Panels hosting SwiftUI don't move by their
+    /// background on their own, because the hosting view claims every mouse-down.
+    func draggableWindow() -> some View {
+        gesture(WindowDragGesture()).allowsWindowActivationEvents(true)
+    }
+}

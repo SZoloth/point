@@ -52,7 +52,7 @@ struct WelcomeView: View {
                     }
                     Divider().opacity(0.5)
                     permission("Screen Recording", detail: "To attach a picture of it", granted: model.screenRecording) {
-                        _ = CGRequestScreenCaptureAccess()
+                        Inspector.requestScreenRecording()
                     }
                 }
                 .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
@@ -87,6 +87,7 @@ struct WelcomeView: View {
                 }
             }
         }
+        .draggableWindow()
         .frame(width: 400)
         .task(id: model.copied) {
             guard model.copied, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }

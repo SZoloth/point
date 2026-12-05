@@ -167,6 +167,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onboardingPanel?.behaveLikeWindow()
         }
         guard let panel = onboardingPanel else { return }
+        // Already up, perhaps behind System Settings or dragged aside: bring it forward where it is.
+        if panel.isVisible, panel.presence.shown {
+            NSApp.activate()
+            panel.orderFrontRegardless()
+            panel.makeKey()
+            return
+        }
         let screen = NSScreen.main?.visibleFrame ?? .zero
         let size = panel.fittingContentSize
         panel.place(CGRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - screen.height * 0.14, width: size.width, height: size.height))
@@ -269,6 +276,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Welcome
 
     @objc func showWelcome() {
+        // Until onboarding is finished, reopening Point (Spotlight, the Dock, the menu) goes back to it.
+        guard OnboardingModel.isComplete else { return showOnboarding() }
         welcome.refresh()
         welcome.copied = false
         if welcomePanel == nil {
