@@ -51,8 +51,9 @@ struct Toolbar: View {
                         .padding(.horizontal, 8)
                         .frame(height: 24)
                         .background(.red, in: .capsule)
+                        .contentTransition(.numericText(value: Double(model.clearing.count)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableStyle())
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
             } else {
                 icon("trash", help: "Clear all notes") {
@@ -106,14 +107,14 @@ private struct ToolbarIcon: View {
             Image(systemName: name)
                 .font(.system(size: 13, weight: .medium))
                 .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(hovering ? .primary : .secondary)
+                .foregroundStyle(hovering && isEnabled ? .primary : .secondary)
                 .frame(width: 28, height: 28)
-                .background(.white.opacity(hovering ? 0.10 : 0), in: .circle)
+                .background(.white.opacity(hovering && isEnabled ? 0.10 : 0), in: .circle)
                 .contentShape(.circle)
                 .opacity(isEnabled ? 1 : 0.35)
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .buttonStyle(PressableStyle(pressedScale: 0.9))
+        .onHover { h in withAnimation(Theme.quick) { hovering = h } }
         .help(help)
         .accessibilityLabel(help)
     }
@@ -124,29 +125,20 @@ private struct ToolbarIcon: View {
 final class ToolbarPanel {
     let model = ToolbarModel()
     private var panel: FloatingPanel?
-    private var rightEdge: CGFloat = 0
-    private var resizeObserver: NSObjectProtocol?
 
     func show() {
         if panel == nil {
             let p = FloatingPanel(content: Toolbar(model: model), size: CGSize(width: 400, height: 36))
             p.level = .popUpMenu
             p.isMovableByWindowBackground = false
-            // When "Clear?" widens the pill, grow leftward so the close button stays put.
-            resizeObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, let panel = self.panel, abs(panel.frame.maxX - self.rightEdge) > 0.5 else { return }
-                    panel.setFrameOrigin(NSPoint(x: self.rightEdge - panel.frame.width, y: panel.frame.minY))
-                }
-            }
             panel = p
         }
         guard let panel else { return }
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         let size = panel.fittingContentSize
-        rightEdge = screen.maxX - 20
-        panel.setFrame(CGRect(x: rightEdge - size.width, y: screen.minY + 20, width: size.width, height: size.height), display: true)
+        // When "Clear?" widens the pill, it grows leftward so the close button stays put.
+        panel.place(CGRect(x: screen.maxX - 20 - size.width, y: screen.minY + 20, width: size.width, height: size.height), keepingBottomRight: true)
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { ctx in

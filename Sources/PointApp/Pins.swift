@@ -8,6 +8,9 @@ import PointCore
 final class PinState {
     static let shared = PinState()
     var openThread: String?
+    /// Called when the pointer moves onto a pin. The overlay may not hear that move, so it's told
+    /// directly to drop the element highlight under the pin.
+    @ObservationIgnored var onPinHover: () -> Void = {}
 }
 
 extension Annotation {
@@ -21,13 +24,16 @@ extension Annotation {
 /// The panel is wider and taller than the dot so the hover label fits above it, clear of the
 /// controls beside the pin; its transparent part lets clicks through.
 final class PinPanel: NSPanel {
+    /// Room around the dot so its shadow isn't cut off at the panel's edge.
+    static let margin: CGFloat = 6
     static let width: CGFloat = 300
-    static let height: CGFloat = Theme.pinSize * 2 + 6
+    static let height: CGFloat = Theme.pinSize * 2 + 6 + margin * 2
     var onClick: (() -> Void)?
 
     init(number: Int, annotation: Annotation) {
         super.init(contentRect: CGRect(x: 0, y: 0, width: Self.width, height: Self.height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        level = .statusBar
+        // Just above the pointing overlay, so a pin stays hoverable and clickable while you point.
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false
@@ -39,7 +45,7 @@ final class PinPanel: NSPanel {
 
     /// Centres the dot, which sits at the panel's bottom-left, on `point` (top-left global coordinates).
     func place(at point: CGPoint) {
-        let origin = NSPoint(x: point.x - Theme.pinSize / 2, y: Geometry.primaryHeight - point.y - Theme.pinSize / 2)
+        let origin = NSPoint(x: point.x - Theme.pinSize / 2 - Self.margin, y: Geometry.primaryHeight - point.y - Theme.pinSize / 2 - Self.margin)
         if frame.origin != origin { setFrameOrigin(origin) }
     }
 }
@@ -60,6 +66,8 @@ struct PinDot: View {
         return acknowledged ? "Agent is on it · \(annotation.comment)" : annotation.comment
     }
 
+    private var color: Color { acknowledged && !annotation.needsReply ? Theme.acknowledged : .accentColor }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if showLabel {
@@ -70,30 +78,30 @@ struct PinDot: View {
                     .padding(.horizontal, 8)
                     .frame(height: Theme.pinSize)
                     .background(.black.opacity(0.85), in: .capsule)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
+                    // Rises a few points out of the pin instead of sliding in from far away.
+                    .transition(Theme.rise(4, reduceMotion: reduceMotion))
             }
             Button(action: onClick) {
-                Text("\(number)")
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                    .contentTransition(.numericText())
-                    .foregroundStyle(.white)
-                    .frame(width: Theme.pinSize, height: Theme.pinSize)
-                    .background(acknowledged && !annotation.needsReply ? Theme.acknowledged : Color.accentColor, in: .circle)
-                    .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
+                PinFace(number: number, color: color)
                     .overlay(alignment: .topTrailing) {
                         if annotation.needsReply {
                             Circle().fill(.red).frame(width: 8, height: 8)
                                 .overlay(Circle().strokeBorder(.white, lineWidth: 1))
                                 .offset(x: 3, y: -3)
+                                .transition(.scale.combined(with: .opacity))
                         }
                     }
-                    .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                    .scaleEffect(shown ? (hovering ? 1.12 : 1) : 0.4)
+                    .scaleEffect(shown ? (hovering ? 1.1 : 1) : 0.6)
                     .opacity(shown ? 1 : 0)
             }
-            .buttonStyle(.plain)
-            .onHover { h in withAnimation(Theme.quick) { hovering = h } }
+            .buttonStyle(PressableStyle(pressedScale: 0.9))
+            .onHover { h in
+                if h { PinState.shared.onPinHover() }
+                withAnimation(Theme.quick) { hovering = h }
+            }
         }
+        .padding(PinPanel.margin)
         .frame(width: PinPanel.width, height: PinPanel.height, alignment: .bottomLeading)
         .animation(Theme.quick, value: showLabel)
         .onAppear { withAnimation(reduceMotion ? nil : Theme.spring) { shown = true } }
@@ -122,6 +130,7 @@ struct ThreadView: View {
     var onClose: () -> Void
 
     @State private var reply = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var confirmDelete = false
     @FocusState private var focused: Bool
 
@@ -141,12 +150,17 @@ struct ThreadView: View {
                     .background(badgeColor, in: .circle)
                     .contentTransition(.symbolEffect(.replace))
                     Text(statusText).font(Theme.caption).foregroundStyle(.secondary)
+                        .contentTransition(.interpolate)
+                        .animation(Theme.quick, value: statusText)
                     Spacer()
                     Button(action: onClose) {
                         Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
-                            .frame(width: 18, height: 18).contentShape(.rect)
+                            .frame(width: 24, height: 24)
+                            .background(.white.opacity(0.06), in: .circle)
+                            .contentShape(.circle)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressableStyle(pressedScale: 0.9))
+                    .padding(-4)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("Close")
                 }
@@ -154,16 +168,21 @@ struct ThreadView: View {
                 if let thread = annotation.thread, !thread.isEmpty {
                     ScrollView {
                         VStack(spacing: 6) {
-                            ForEach(thread) { m in
+                            ForEach(Array(thread.enumerated()), id: \.element.id) { i, m in
                                 let mine = m.role == .human
+                                // Name the speaker only when it changes; the side and tint carry it otherwise.
+                                let named = i == 0 || thread[i - 1].role != m.role
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(mine ? "You" : "Agent").font(Theme.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                    if named {
+                                        Text(mine ? "You" : "Agent").font(Theme.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                    }
                                     Text(m.content).font(Theme.body).textSelection(.enabled)
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 6)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(mine ? Color.accentColor.opacity(0.18) : .white.opacity(0.06), in: .rect(cornerRadius: Theme.innerRadius))
+                                .background(mine ? Color.accentColor.opacity(0.18) : .white.opacity(0.06), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
+                                .transition(Theme.rise(6, reduceMotion: reduceMotion))
                                 .padding(.leading, mine ? 24 : 0)
                                 .padding(.trailing, mine ? 0 : 24)
                                 .id(m.id)
@@ -171,6 +190,7 @@ struct ThreadView: View {
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)
+                    .animation(Theme.enter, value: thread.count)
                     .frame(maxHeight: 260)
                     .fixedSize(horizontal: false, vertical: true)
                     .defaultScrollAnchor(.bottom)
@@ -180,9 +200,7 @@ struct ThreadView: View {
                     .font(Theme.body)
                     .lineLimit(1...4)
                     .focused($focused)
-                    .padding(8)
-                    .background(.white.opacity(0.06), in: .rect(cornerRadius: Theme.innerRadius))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.innerRadius).strokeBorder(focused ? Color.accentColor : .clear, lineWidth: 1))
+                    .fieldBackground(focused: focused)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) { return .ignored }
                         send()
@@ -202,6 +220,12 @@ struct ThreadView: View {
             }
         }
         .frame(width: 300)
+        .animation(Theme.quick, value: isClosed)
+        // "Delete note?" goes back to "Delete" if it isn't confirmed, like the toolbar's Clear.
+        .task(id: confirmDelete) {
+            guard confirmDelete, (try? await Task.sleep(for: .seconds(3))) != nil else { return }
+            withAnimation(Theme.quick) { confirmDelete = false }
+        }
     }
 
     private var isClosed: Bool { annotation.status?.isClosed == true }
@@ -298,11 +322,16 @@ final class PinBoard {
 
     func hideAll() { pins.values.forEach { $0.orderOut(nil) } }
 
+    /// Takes an open thread out of a screenshot without closing it or moving keyboard focus.
+    func concealThread() { threadPanel?.alphaValue = 0 }
+    func revealThread() { threadPanel?.alphaValue = 1 }
+
     private func makePin(_ a: Annotation, number: Int) -> PinPanel {
         let pin = PinPanel(number: number, annotation: a)
         pin.onClick = { [weak self, weak pin] in
             guard let pin else { return }
-            self?.openThread(a.id, number: number, at: CGPoint(x: pin.frame.minX + Theme.pinSize / 2, y: Geometry.primaryHeight - pin.frame.minY - Theme.pinSize / 2))
+            let centre = CGPoint(x: pin.frame.minX + PinPanel.margin + Theme.pinSize / 2, y: Geometry.primaryHeight - pin.frame.minY - PinPanel.margin - Theme.pinSize / 2)
+            self?.openThread(a.id, number: number, at: centre)
         }
         pins[a.id] = pin
         return pin
@@ -311,33 +340,38 @@ final class PinBoard {
     /// `point` is the pin's centre in top-left global coordinates.
     func openThread(_ id: String, number: Int, at point: CGPoint) {
         guard let a = try? store.annotation(id) else { return }
-        threadPanel?.close()
+        threadPanel?.dismiss()
         let model = ThreadModel(a)
         thread = model
         PinState.shared.openThread = id
         let view = ThreadView(
             model: model, number: number,
+            // Each action checks the thread is still the open one, so a key press reaching a closing panel does nothing.
             onReply: { [weak self] text in
-                guard let updated = try? self?.store.reply(id, role: .human, content: text) else { return false }
+                guard let self, thread === model, let updated = try? store.reply(id, role: .human, content: text) else { return false }
                 model.annotation = updated
                 return true
             },
             onResolve: { [weak self] in
-                guard let self, let updated = try? store.setStatus(id, .resolved, by: "human") else { return }
+                guard let self, thread === model, let updated = try? store.setStatus(id, .resolved, by: "human") else { return }
                 model.annotation = updated
                 refresh()
             },
             onReopen: { [weak self] in
                 // The note gives a reason, which also wakes an agent waiting in point_watch_annotations.
-                guard let self, let updated = try? store.setStatus(id, .pending, by: "human", note: "Reopened: this isn't fixed yet") else { return }
+                guard let self, thread === model, let updated = try? store.setStatus(id, .pending, by: "human", note: "Reopened: this isn't fixed yet") else { return }
                 model.annotation = updated
                 refresh()
             },
             onDelete: { [weak self] in
-                try? self?.store.delete(id)
-                self?.closeThread()
+                guard let self, thread === model else { return }
+                try? store.delete(id)
+                closeThread()
             },
-            onClose: { [weak self] in self?.closeThread() })
+            onClose: { [weak self] in
+                guard let self, thread === model else { return }
+                closeThread()
+            })
         let panel = FloatingPanel(content: view, size: CGSize(width: 300, height: 200))
         NSApp.activate()
         panel.show(at: point)
@@ -345,7 +379,7 @@ final class PinBoard {
     }
 
     func closeThread() {
-        threadPanel?.close()
+        threadPanel?.dismiss()
         threadPanel = nil
         thread = nil
         PinState.shared.openThread = nil
