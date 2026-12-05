@@ -204,6 +204,34 @@ public enum Inspector {
         return a
     }
 
+    /// Up to `limit` elements inside `e`, breadth first, as role and frame relative to `e`'s own: what an agent needs to
+    /// work out spacing. Names and values are never read, so private text can't leave with a pull. Stops at `deadline`.
+    public static func children(of e: AXUIElement, within bounds: CGRect, limit: Int = 40, deadline: Date = .distantFuture) -> [PullChild] {
+        var found: [PullChild] = []
+        AXUIElementSetMessagingTimeout(e, 0.1)
+        var queue = (value(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        var visited = 0
+        while !queue.isEmpty, found.count < limit, visited < 400, Date() < deadline {
+            let c = queue.removeFirst()
+            visited += 1
+            AXUIElementSetMessagingTimeout(c, 0.1)
+            if isSecure(c) { continue }
+            let grandchildren = (value(c, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+            if grandchildren.count + queue.count < 400 { queue.append(contentsOf: grandchildren) }
+            guard let f = frame(of: c), f.width > 0, f.height > 0, f.intersects(bounds) else { continue }
+            found.append(PullChild(
+                role: Pull.safeRole(string(c, kAXRoleAttribute)),
+                frame: Rect(x: f.minX - bounds.minX, y: f.minY - bounds.minY, width: f.width, height: f.height)))
+        }
+        return found
+    }
+
+    /// "Button", "Link", "Group": the element's kind and nothing it says. Even a short title can be private
+    /// (a link's title in a mail app is a subject line), so a pull's label never carries one; the intent says what it is.
+    public static func pullName(_ e: AXUIElement) -> String {
+        Pull.roleName(string(e, kAXRoleAttribute))
+    }
+
     // MARK: Helpers
 
     /// Text the person had selected in the element they clicked or in a focused field inside it.

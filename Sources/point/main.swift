@@ -12,6 +12,9 @@ point: pin feedback to any element on your Mac and hand it to a coding agent.
   point inspect --at X,Y             Print what Point sees at a screen point
   point pin --at X,Y --comment TEXT  Pin a note to the element at a screen point
            [--intent fix|change|question|approve] [--severity blocking|important|suggestion] [--no-screenshot]
+  point pull --at X,Y [--intent TEXT] [--no-screenshot]
+                                     Save the element at a screen point as a reference (a Pull)
+  point pulls [--json]               List saved pulls as Markdown
   point pending [--json] [--detail compact|standard|forensic]
   point render [--detail …]          Render annotation JSON from stdin as Markdown
   point resolve ID [--summary TEXT]
@@ -99,7 +102,16 @@ do {
         let anns = try client.get("pending", as: Pending.self).annotations
         if flag("--json") { printJSON(anns) }
         else if anns.isEmpty { print("No pending notes.") }
-        else { print(Markdown.render(anns, detail: option("--detail").flatMap(Markdown.Detail.init) ?? .standard)) }
+        else { print(Markdown.render(anns, detail: option("--detail").flatMap(Markdown.Detail.init) ?? .standard, pulls: (try? client.get("pulls", as: [Pull].self)) ?? [])) }
+    case "pull":
+        let draft = try Puller.element(at: point(), intent: option("--intent"), screenshot: !flag("--no-screenshot"))
+        let saved = try JSON.decoder.decode(Pull.self, from: client.request("POST", "pulls", body: draft))
+        if flag("--json") { printJSON(saved) } else { print(Markdown.renderPulls([saved]), terminator: "") }
+    case "pulls":
+        let pulls = try client.get("pulls", as: [Pull].self)
+        if flag("--json") { printJSON(pulls) }
+        else if pulls.isEmpty { print("No pulls.") }
+        else { print(Markdown.renderPulls(pulls), terminator: "") }
     case "render":
         let data = FileHandle.standardInput.readDataToEndOfFile()
         let anns = try (try? JSON.decoder.decode([Annotation].self, from: data)) ?? [JSON.decoder.decode(Annotation.self, from: data)]

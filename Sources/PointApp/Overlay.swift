@@ -29,19 +29,30 @@ final class OverlayView: NSView {
     var target: Target? { didSet { if target != oldValue { move() } } }
     var onMove: ((CGPoint) -> Void)?
     var onClick: ((CGPoint) -> Void)?
+    /// Pull mode only: a drag of at least `dragThreshold` points picks the rectangle it drew.
+    var onRegion: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
+    static let dragThreshold: CGFloat = 8
 
+    /// Pull mode: a dashed cool-coloured outline instead of the solid pin-coloured ring, so the two modes can't be mistaken.
+    let pulling: Bool
+    private var dragStart: NSPoint?
+    private let band = CAShapeLayer()
+    private let dash = CAShapeLayer()
     private let ring = CALayer()
     private let chip = CALayer()
     private let chipText = CATextLayer()
 
-    override init(frame: NSRect) {
+    static let pullColor = NSColor(red: 0.35, green: 0.78, blue: 0.82, alpha: 1)
+
+    init(frame: NSRect, pulling: Bool = false) {
+        self.pulling = pulling
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.withAlphaComponent(0.04).cgColor
-        let accent = NSColor(Theme.pin)
+        let accent = pulling ? Self.pullColor : NSColor(Theme.pin)
         ring.borderColor = accent.cgColor
-        ring.borderWidth = 2
+        ring.borderWidth = pulling ? 0 : 2
         ring.cornerRadius = 4
         ring.backgroundColor = accent.withAlphaComponent(0.10).cgColor
         chip.backgroundColor = NSColor.black.withAlphaComponent(0.85).cgColor
@@ -54,7 +65,14 @@ final class OverlayView: NSView {
         chipText.truncationMode = .middle
         chipText.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
         chip.addSublayer(chipText)
-        [ring, chip].forEach { $0.opacity = 0; layer?.addSublayer($0) }
+        for shape in [dash, band] {
+            shape.strokeColor = accent.cgColor
+            shape.fillColor = nil
+            shape.lineWidth = 1.5
+            shape.lineDashPattern = [5, 3]
+        }
+        band.fillColor = accent.withAlphaComponent(0.12).cgColor
+        [ring, dash, band, chip].forEach { $0.opacity = 0; layer?.addSublayer($0) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -70,8 +88,48 @@ final class OverlayView: NSView {
 
     override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
     override func mouseMoved(with event: NSEvent) { onMove?(globalTopLeft(event)) }
-    override func mouseDown(with event: NSEvent) { onClick?(globalTopLeft(event)) }
-    override func rightMouseDown(with event: NSEvent) { onCancel?() }
+    override func mouseDown(with event: NSEvent) {
+        guard pulling else { onClick?(globalTopLeft(event)); return }
+        dragStart = event.locationInWindow
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = dragStart else { return }
+        guard hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) >= Self.dragThreshold || band.opacity > 0 else { return }
+        let r = selection(from: start, to: event.locationInWindow)
+        // A region replaces the hover outline until you let go.
+        target = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        band.frame = r
+        band.path = CGPath(roundedRect: CGRect(origin: .zero, size: r.size).insetBy(dx: 0.75, dy: 0.75), cornerWidth: 4, cornerHeight: 4, transform: nil)
+        band.opacity = 1
+        CATransaction.commit()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let start = dragStart else { return }
+        dragStart = nil
+        band.opacity = 0
+        let end = event.locationInWindow
+        guard hypot(end.x - start.x, end.y - start.y) >= Self.dragThreshold else { onClick?(globalTopLeft(event)); return }
+        // The same rectangle the band showed, in global top-left points.
+        let r = selection(from: start, to: end)
+        let screen = window?.convertToScreen(convert(r, to: nil)) ?? r
+        onRegion?(Geometry.toAppKit(screen))
+    }
+
+    /// The one rectangle for a drag, used for both the band and the capture: clipped to this display, at least a
+    /// drag-threshold on each side, and moved back inside the display if that growth pushed it out.
+    func selection(from a: NSPoint, to b: NSPoint) -> CGRect {
+        let p = convert(a, from: nil), q = convert(b, from: nil)
+        var r = CGRect(x: min(p.x, q.x), y: min(p.y, q.y), width: abs(p.x - q.x), height: abs(p.y - q.y)).intersection(bounds)
+        if r.isNull { r = CGRect(origin: CGPoint(x: min(max(p.x, bounds.minX), bounds.maxX), y: min(max(p.y, bounds.minY), bounds.maxY)), size: .zero) }
+        r.size = CGSize(width: max(r.width, Self.dragThreshold), height: max(r.height, Self.dragThreshold))
+        r.origin.x = max(bounds.minX, min(r.minX, bounds.maxX - r.width))
+        r.origin.y = max(bounds.minY, min(r.minY, bounds.maxY - r.height))
+        return r
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { onCancel?() } else { super.keyDown(with: event) }
@@ -85,6 +143,7 @@ final class OverlayView: NSView {
     private func move() {
         guard let window, let target else {
             ring.opacity = 0
+            dash.opacity = 0
             chip.opacity = 0
             return
         }
@@ -102,6 +161,11 @@ final class OverlayView: NSView {
         CATransaction.setAnimationDuration(0.12)
         CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1))
         ring.frame = r
+        if pulling {
+            dash.frame = r
+            dash.path = CGPath(roundedRect: CGRect(origin: .zero, size: r.size).insetBy(dx: 0.75, dy: 0.75), cornerWidth: 4, cornerHeight: 4, transform: nil)
+            dash.opacity = 1
+        }
         chip.frame = c
         chipText.frame = CGRect(x: 8, y: 2, width: textWidth, height: 14)
         chipText.string = target.name
@@ -121,24 +185,38 @@ final class AnnotateMode {
     /// so the highlight always reflects where the pointer stopped.
     private var trailing: CGPoint?
     var onPick: ((CGPoint) -> Void)?
+    var onRegion: ((CGRect) -> Void)?
+    /// Pull mode shares everything else with pointing: the same hover, the same overlay.
+    let pulling: Bool
     /// A target Point draws itself, checked before anything else: the onboarding practice button.
     var override: ((CGPoint) -> Target?)?
     /// Only `override` targets count: nothing else highlights, and the app ignores other clicks.
     var exclusive = false
     var onExit: (() -> Void)?
     var isActive: Bool { !panels.isEmpty }
+    /// Esc pressed while another app has the keyboard. macOS can leave that app in front after `activate()`,
+    /// and then the overlay never sees the key. A global monitor only hears keys bound for other apps,
+    /// so Esc in Point's own editor still belongs to the editor.
+    private var escapeMonitor: Any?
+
+    init(pulling: Bool = false) { self.pulling = pulling }
 
     func enter() {
         guard !isActive else { return }
         for screen in NSScreen.screens {
-            let view = OverlayView(frame: .zero)
+            let view = OverlayView(frame: .zero, pulling: pulling)
             view.onMove = { [weak self] p in self?.hover(p) }
             view.onClick = { [weak self] p in self?.onPick?(p) }
+            view.onRegion = { [weak self] r in self?.onRegion?(r) }
             view.onCancel = { [weak self] in self?.exit() }
             let panel = OverlayPanel(screen: screen, view: view)
             panel.orderFrontRegardless()
             panels.append(panel)
             views.append(view)
+        }
+        escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard e.keyCode == 53 else { return }
+            MainActor.assumeIsolated { self?.exit() }
         }
         NSApp.activate()
         panels.first { $0.screen == NSScreen.main }?.makeKey()
@@ -147,6 +225,8 @@ final class AnnotateMode {
 
     func exit() {
         guard isActive else { return }
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        escapeMonitor = nil
         panels.forEach { $0.orderOut(nil) }
         panels = []
         views = []

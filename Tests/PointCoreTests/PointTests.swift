@@ -292,7 +292,9 @@ func sample(_ comment: String = "Button is misaligned") -> Annotation {
     @Test func listsTheTools() {
         let r = reply(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         let names = ((r["result"] as! [String: Any])["tools"] as! [[String: Any]]).map { $0["name"] as! String }
-        #expect(names.count == 10)
+        #expect(names.count == 12)
+        #expect(names.contains("point_get_pulls"))
+        #expect(names.contains("point_get_pull"))
         #expect(names.contains("point_watch_annotations"))
         #expect(names.contains("point_get_screenshot"))
     }

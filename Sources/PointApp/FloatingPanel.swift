@@ -154,6 +154,14 @@ final class FloatingPanel: NSPanel {
     /// Places the panel's top-left corner just below and right of `point` (top-left global coordinates),
     /// flipping to stay on the point's screen, and grows it from that point.
     func show(at point: CGPoint, offset: CGFloat = 14) {
+        let frame = frame(at: point, offset: offset)
+        place(frame)
+        present(from: Self.anchor(of: NSPoint(x: point.x, y: Geometry.primaryHeight - point.y), in: frame))
+        makeKey()
+    }
+
+    /// Where `show(at:)` would put the panel, in AppKit coordinates.
+    func frame(at point: CGPoint, offset: CGFloat = 14) -> CGRect {
         let size = fittingContentSize
         let p = NSPoint(x: point.x, y: Geometry.primaryHeight - point.y)
         let screen = NSScreen.screens.first { NSMouseInRect(p, $0.frame, false) }?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
@@ -162,10 +170,7 @@ final class FloatingPanel: NSPanel {
         if origin.y < screen.minY + 8 { origin.y = p.y + offset }
         origin.x = min(max(origin.x, screen.minX + 8), screen.maxX - size.width - 8)
         origin.y = min(max(origin.y, screen.minY + 8), screen.maxY - size.height - 8)
-        let frame = CGRect(origin: origin, size: size)
-        place(frame)
-        present(from: Self.anchor(of: p, in: frame))
-        makeKey()
+        return CGRect(origin: origin, size: size)
     }
 
     /// Where an AppKit point falls in a frame, as a unit point from the frame's top-left, clamped to its edges.

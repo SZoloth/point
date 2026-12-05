@@ -65,6 +65,26 @@ public struct Routes {
             case ("POST", 3, "annotations") where p[2] == "thread":
                 let m = try JSON.decoder.decode(NewMessage.self, from: req.body)
                 return .json(try store.reply(p[1], role: m.role ?? .agent, content: m.content), status: 201)
+            case ("GET", 1, "pulls"):
+                return .json(try store.pulls())
+            case ("POST", 1, "pulls"):
+                var pull = try JSON.decoder.decode(Pull.self, from: req.body)
+                // The client may name the pull, because its screenshot file carries the id; a name Point wouldn't make is replaced.
+                if !Pull.isValidID(pull.id) { pull.id = Pull.newID() }
+                // Point owns screenshot paths: only its own, existing PNG for this pull is kept.
+                if let shot = pull.screenshot {
+                    guard let ok = Store.validPullScreenshot(shot, id: pull.id) else {
+                        return .error(400, "screenshot must be \(pull.id).png, a PNG of at most 10 MB, in Point's screenshot folder")
+                    }
+                    pull.screenshot = ok
+                }
+                return .json(try store.addPull(pull), status: 201)
+            case ("GET", 2, "pulls"):
+                return .json(try store.pull(idOrNumber: p[1]))
+            case ("DELETE", 2, "pulls"):
+                let pull = try store.pull(idOrNumber: p[1])
+                try store.deletePull(pull.id)
+                return .json(["deleted": pull.id])
             default:
                 return .error(404, "no route for \(req.method) \(req.path)")
             }
