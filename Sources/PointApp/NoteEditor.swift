@@ -50,7 +50,7 @@ struct NoteEditor: View {
                     Spacer(minLength: 8)
                     PillButton(title: "Cancel", action: onCancel)
                         .keyboardShortcut(.cancelAction)
-                    PillButton(title: "Add", prominent: true, action: save)
+                    PillButton(title: "Add note", prominent: true, action: save)
                         .disabled(isEmpty)
                 }
             }

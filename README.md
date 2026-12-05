@@ -41,13 +41,13 @@ Any MCP client works the same way: run `point mcp` as a stdio server.
 
 | Keys | What happens |
 |---|---|
-| ⌥⇧A | Start or stop annotating |
+| ⌥⇧A | Start or stop pointing |
 | Click | Pin a note to the highlighted element |
 | Return / Shift-Return | Save the note / new line |
-| Esc or right-click | Stop annotating |
+| Esc or right-click | Stop pointing |
 | ⌥⇧C | Copy every open note as Markdown |
 
-While you annotate, a toolbar in the bottom-right corner shows how many notes are open. Its buttons hide the pins, copy the notes as Markdown for pasting into a chat, clear them all (it asks first), and stop annotating. Point never touches your clipboard unless you ask it to.
+While you point, a toolbar in the bottom-right corner shows how many notes are open. Its buttons hide the pins, copy the notes as Markdown for pasting into a chat, clear them all (it asks first), and stop pointing. Point never touches your clipboard unless you ask it to.
 
 Click a pin to read the agent's replies, answer them, mark the note resolved, or reopen it. Replies arrive while the thread is open.
 

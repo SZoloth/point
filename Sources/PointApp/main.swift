@@ -288,11 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func copiedMessage(_ count: Int) -> String {
-        switch count {
-        case 0: "No open notes to copy."
-        case 1: "Copied 1 note as Markdown."
-        default: "Copied \(count) notes as Markdown."
-        }
+        count == 0 ? "No open notes to copy." : "Copied \(noteCount(count)) as Markdown."
     }
 
     // MARK: Menu
@@ -300,7 +296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let open = (try? store.open()) ?? []
-        menu.addItem(item(mode.isActive ? "Stop annotating" : "Annotate", #selector(toggleAnnotate), key: "a"))
+        menu.addItem(item(mode.isActive ? "Stop pointing" : "Start pointing", #selector(toggleAnnotate), key: "a"))
         menu.addItem(item("Copy notes as Markdown (\(open.count))", #selector(copyOpenNotes), key: "c"))
         menu.addItem(item(board.hidden ? "Show pins" : "Hide pins", #selector(togglePins)))
         menu.addItem(.separator())
@@ -310,7 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let mi = NSMenuItem(title: label, action: #selector(revealNote(_:)), keyEquivalent: "")
                 mi.representedObject = a.id
                 mi.target = self
-                if a.status == .acknowledged { mi.image = NSImage(systemSymbolName: "hammer", accessibilityDescription: "In progress") }
+                if a.status == .acknowledged { mi.image = NSImage(systemSymbolName: "hammer", accessibilityDescription: "Agent is on it") }
                 menu.addItem(mi)
             }
             menu.addItem(.separator())
