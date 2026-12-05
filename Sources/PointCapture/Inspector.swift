@@ -13,6 +13,7 @@ public struct CapturedElement: Sendable {
     public var nearbyText: String?
     public var nearbyElements: String?
     public var sourceFile: String?
+    public var selectedText: String?
 }
 
 public enum Inspector {
@@ -166,7 +167,8 @@ public enum Inspector {
             domId: string(e, "AXDOMIdentifier"),
             nearbyText: nearbyText(e),
             nearbyElements: siblings(e),
-            sourceFile: source
+            sourceFile: source,
+            selectedText: selectedText(for: e, chain: chain, pid: pid)
         )
     }
 
@@ -190,6 +192,7 @@ public enum Inspector {
         a.accessibility = ["role=\(n.role)", n.subrole.map { "subrole=\($0)" }, n.label.map { "label=\($0)" }, n.identifier.map { "identifier=\($0)" }]
             .compactMap { $0 }.joined(separator: ", ")
         a.nearbyText = c.nearbyText
+        a.selectedText = c.selectedText
         a.nearbyElements = c.nearbyElements
         a.fullPath = c.path
         var attrs: [String: String] = [:]
@@ -202,6 +205,47 @@ public enum Inspector {
     }
 
     // MARK: Helpers
+
+    /// Text the person had selected in the element they clicked or in a focused field inside it.
+    /// A focused ancestor (a whole web page, say) counts only when its selection is text the clicked element shows,
+    /// so a note never quotes a selection from somewhere else. Secure fields are never read.
+    static func selectedText(for e: AXUIElement, chain: [AXUIElement], pid: pid_t) -> String? {
+        // Optional context: every object asked here gets a short timeout, so a stalled app can't hold up the note editor.
+        for x in chain { AXUIElementSetMessagingTimeout(x, 0.1) }
+        AXUIElementSetMessagingTimeout(e, 0.1)
+        if chain.contains(where: isSecure) { return nil }
+        if let own = selection(of: e) { return own }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        guard let focused = element(app, kAXFocusedUIElementAttribute) else { return nil }
+        AXUIElementSetMessagingTimeout(focused, 0.1)
+        guard !isSecure(focused) else { return nil }
+        if chain.contains(where: { CFEqual($0, focused) }) {
+            // Compare before cutting, so a long selection still matches the text it came from.
+            guard let raw = string(focused, kAXSelectedTextAttribute) else { return nil }
+            let shown = [stringValue(e), string(e, kAXTitleAttribute), string(e, kAXDescriptionAttribute)].compactMap { $0 }
+            return shown.contains { $0.contains(raw) } ? cleanSelection(raw) : nil
+        }
+        var up = element(focused, kAXParentAttribute)
+        for _ in 0..<16 {
+            guard let u = up else { return nil }
+            AXUIElementSetMessagingTimeout(u, 0.1)
+            if CFEqual(u, e) { return selection(of: focused) }
+            if isSecure(u) { return nil }
+            up = element(u, kAXParentAttribute)
+        }
+        return nil
+    }
+
+    static func selection(of e: AXUIElement) -> String? {
+        string(e, kAXSelectedTextAttribute).flatMap(cleanSelection)
+    }
+
+    static func cleanSelection(_ raw: String) -> String? {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return nil }
+        return t.count > 500 ? String(t.prefix(500)) + "…" : t
+    }
 
     static func segment(_ e: AXUIElement) -> String {
         let role = string(e, kAXRoleAttribute) ?? "?"
