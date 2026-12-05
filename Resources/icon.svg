@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34383E"/><stop offset="1" stop-color="#16181B"/>
+    </linearGradient>
+    <linearGradient id="pin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3A8CE6"/><stop offset="1" stop-color="#1F6CC4"/>
+    </linearGradient>
+    <filter id="sh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity=".45"/></filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#fff" stroke-opacity=".10" stroke-width="3"/>
+  <!-- three rows of an app, the middle one picked -->
+  <rect x="250" y="300" width="420" height="44" rx="22" fill="#fff" fill-opacity=".14"/>
+  <rect x="250" y="680" width="300" height="44" rx="22" fill="#fff" fill-opacity=".14"/>
+  <rect x="232" y="420" width="560" height="184" rx="40" fill="#1F76D1" fill-opacity=".22" stroke="#3A8CE6" stroke-width="16"/>
+  <rect x="286" y="490" width="300" height="44" rx="22" fill="#fff" fill-opacity=".85"/>
+  <g filter="url(#sh)">
+    <circle cx="772" cy="420" r="112" fill="url(#pin)" stroke="#fff" stroke-width="22"/>
+  </g>
+  <path d="M742 378 L782 352 L782 474" fill="none" stroke="#fff" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
