@@ -35,6 +35,21 @@ public enum Markdown {
         return "## UI feedback: \(name)"
     }
 
+    /// Selected text is the app's data, not the person's words: every line of it is quoted, so a line in it
+    /// that starts with "Feedback:" can't pass for an instruction.
+    static func quoted(_ text: String) -> [String] {
+        let rows = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        if rows.count == 1 { return ["Selected text: “\(text)”"] }
+        // The blank line ends the quote, so the lines after it don't render inside it.
+        return ["Selected text:"] + rows.map { "> \($0)" } + [""]
+    }
+
+    /// A coordinate as a whole number. Notes come in over HTTP, so a value can be too big for `Int` or not finite.
+    static func whole(_ v: Double) -> String {
+        guard v.isFinite, abs(v) < 1e15 else { return "?" }
+        return String(Int(v.rounded(.towardZero)))
+    }
+
     static func block(_ a: Annotation, number: Int, detail: Detail) -> [String] {
         let n = a.native
         let name = n?.label ?? n?.title ?? n?.identifier ?? a.nearbyText.map { String($0.prefix(40)) }
@@ -46,6 +61,7 @@ public enum Markdown {
         if !tags.isEmpty { head += " [\(tags.joined(separator: ", "))]" }
 
         var lines = [head, "Feedback: \(a.comment)"]
+        if let sel = a.selectedText { lines.append(contentsOf: quoted(sel)) }
         if let src = a.sourceFile { lines.append("Source: \(src)") }
         if detail == .compact { return lines }
 
@@ -53,11 +69,10 @@ public enum Markdown {
         if let id = n?.identifier { lines.append("Identifier: \(id)") }
         if let css = a.cssClasses { lines.append("Classes: \(css)") }
         if let t = a.nearbyText, t != name { lines.append("Nearby text: \(t)") }
-        if let sel = a.selectedText { lines.append("Selected text: \(sel)") }
         if let shot = n?.screenshot { lines.append("Screenshot: \(shot)") }
         if detail == .standard { return lines }
 
-        if let b = a.boundingBox { lines.append("Box in window: x \(Int(b.x)), y \(Int(b.y)), \(Int(b.width))×\(Int(b.height)) pt") }
+        if let b = a.boundingBox { lines.append("Box in window: x \(whole(b.x)), y \(whole(b.y)), \(whole(b.width))×\(whole(b.height)) pt") }
         if let acc = a.accessibility { lines.append("Accessibility: \(acc)") }
         if let v = n?.value { lines.append("Value: \(v)") }
         if let bid = n?.bundleId { lines.append("App: \(bid)\(n?.framework.map { " (\($0))" } ?? "")") }

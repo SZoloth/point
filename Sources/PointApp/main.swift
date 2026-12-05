@@ -483,9 +483,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func copyOpen() -> Int {
         let open = (try? store.open()) ?? []
         guard !open.isEmpty else { return 0 }
+        let text = Markdown.render(open, detail: copyDetail)
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(Markdown.render(open), forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
         return open.count
+    }
+
+    /// How much the Copy action includes. Agents reading over MCP get every field whatever this says.
+    private var copyDetail: Markdown.Detail {
+        get { UserDefaults.standard.string(forKey: "copyDetail").flatMap(Markdown.Detail.init) ?? .standard }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "copyDetail") }
+    }
+
+    @objc private func setCopyDetail(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let d = Markdown.Detail(rawValue: raw) else { return }
+        copyDetail = d
+    }
+
+    private func copyDetailMenu() -> NSMenuItem {
+        let parent = NSMenuItem(title: "Copy detail", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        let names: [Markdown.Detail: String] = [.compact: "Compact: note, selected text and source line", .standard: "Standard: adds path and screenshot", .forensic: "Forensic: every field"]
+        for d in Markdown.Detail.allCases {
+            let mi = NSMenuItem(title: names[d] ?? d.rawValue, action: #selector(setCopyDetail(_:)), keyEquivalent: "")
+            mi.representedObject = d.rawValue
+            mi.target = self
+            mi.state = d == copyDetail ? .on : .off
+            sub.addItem(mi)
+        }
+        parent.submenu = sub
+        return parent
     }
 
     private func copiedMessage(_ count: Int) -> String {
@@ -499,6 +526,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let open = (try? store.open()) ?? []
         menu.addItem(item(mode.isActive ? "Stop pointing" : "Start pointing", #selector(toggleAnnotate), key: "a"))
         menu.addItem(item("Copy notes as Markdown (\(open.count))", #selector(copyOpenNotes), key: "c"))
+        menu.addItem(copyDetailMenu())
         menu.addItem(item(board.hidden ? "Show pins" : "Hide pins", #selector(togglePins)))
         menu.addItem(.separator())
         if !open.isEmpty {
