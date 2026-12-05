@@ -90,10 +90,11 @@ struct PillButton: View {
                 .contentTransition(.opacity)
                 .padding(.horizontal, 10)
                 .frame(height: 24)
-                .foregroundStyle(prominent ? .white : destructive ? .red : .secondary)
-                .background(prominent ? Color.accentColor : .white.opacity(0.08), in: .capsule)
+                .foregroundStyle(!isEnabled ? AnyShapeStyle(.tertiary) : prominent ? AnyShapeStyle(.white) : destructive ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                // A disabled primary button goes grey rather than dim blue, so it can't read as ready.
+                .background(prominent && isEnabled ? Color.accentColor : .white.opacity(isEnabled ? 0.08 : 0.05), in: .capsule)
                 .contentShape(.capsule)
-                .opacity(isEnabled ? 1 : 0.4)
+                .animation(Theme.quick, value: isEnabled)
         }
         .buttonStyle(PressableStyle())
     }

@@ -27,6 +27,7 @@ private struct Presented<Content: View>: View {
 final class FloatingPanel: NSPanel {
     let presence = Presence()
     private var measure: () -> CGSize = { .zero }
+    private var setSizing: (NSHostingSizingOptions) -> Void = { _ in }
     /// Bumped by every present and dismiss, so a late timer from an earlier one does nothing.
     private var generation = 0
     /// The edges that stay put when the content changes size. By default the top-left: details opening
@@ -48,6 +49,7 @@ final class FloatingPanel: NSPanel {
         let host = NSHostingController(rootView: Presented(presence: presence, content: content))
         host.sizingOptions = [.preferredContentSize]
         contentViewController = host
+        setSizing = { [weak host] in host?.sizingOptions = $0 }
         measure = { [weak host] in host?.sizeThatFits(in: CGSize(width: size.width, height: 2000)) ?? size }
         // Selector observers are dropped automatically when the panel is freed.
         NotificationCenter.default.addObserver(self, selector: #selector(keepEdges), name: NSWindow.didResizeNotification, object: self)
@@ -71,6 +73,35 @@ final class FloatingPanel: NSPanel {
     @objc private func rememberEdges() {
         guard let k = kept else { return }
         kept = (k.right ? frame.maxX : frame.minX, k.bottom ? frame.minY : frame.maxY, k.right, k.bottom)
+    }
+
+    /// For content that reports its own height (`reportsHeight`): the window stops following the
+    /// content's size on its own and eases to each new height instead, keeping its top edge.
+    func followReportedHeight() {
+        setSizing([])
+    }
+
+    func setContentHeight(_ height: CGFloat) {
+        // Never taller than the screen it's on.
+        let height = min(height.rounded(), (screen?.visibleFrame.height ?? .greatestFiniteMagnitude) - 16)
+        guard abs(height - frame.height) > 0.5 else { return }
+        var target = frame
+        target.origin.y = frame.maxY - height
+        target.size.height = height
+        if let visible = screen?.visibleFrame { target.origin.y = max(target.origin.y, visible.minY + 8) }
+        // Before it's on screen, or with Reduce Motion, just take the size.
+        guard isVisible, presence.shown, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            setFrame(target, display: true)
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.3
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
+            context.allowsImplicitAnimation = true
+            animator().setFrame(target, display: true)
+        } completionHandler: { [weak self] in
+            MainActor.assumeIsolated { self?.invalidateShadow() }
+        }
     }
 
     var fittingContentSize: CGSize {
@@ -149,5 +180,14 @@ extension View {
     /// background on their own, because the hosting view claims every mouse-down.
     func draggableWindow() -> some View {
         gesture(WindowDragGesture()).allowsWindowActivationEvents(true)
+    }
+}
+
+extension View {
+    /// Fills the window's height and reports the height the content wants, for `FloatingPanel.setContentHeight`.
+    func reportsHeight(padding: CGFloat, _ report: @escaping (CGFloat) -> Void) -> some View {
+        fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { report($0 + padding * 2) }
+            .frame(maxHeight: .infinity, alignment: .top)
     }
 }
