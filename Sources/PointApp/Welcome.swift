@@ -24,6 +24,7 @@ final class WelcomeModel {
 /// to do, and the one command that connects an agent. It's also the way in when the menu bar icon is hidden.
 struct WelcomeView: View {
     @Bindable var model: WelcomeModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Surface(padding: 16) {
@@ -36,12 +37,7 @@ struct WelcomeView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 6) {
-                    ForEach(["⌥", "⇧", "A"], id: \.self) { key in
-                        Text(key)
-                            .font(.system(size: 13, weight: .medium, design: .rounded))
-                            .frame(minWidth: 26, minHeight: 26)
-                            .background(.white.opacity(0.10), in: .rect(cornerRadius: 6))
-                    }
+                    ForEach(["⌥", "⇧", "A"], id: \.self) { Keycap(key: $0) }
                     Text("starts pointing. Esc stops.").font(Theme.body).foregroundStyle(.secondary).padding(.leading, 4)
                 }
                 ForEach(model.warnings, id: \.self) { warning in
@@ -59,7 +55,7 @@ struct WelcomeView: View {
                         _ = CGRequestScreenCaptureAccess()
                     }
                 }
-                .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius))
+                .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Connect Claude Code").font(Theme.caption.weight(.semibold)).foregroundStyle(.secondary)
                     HStack(spacing: 8) {
@@ -76,7 +72,7 @@ struct WelcomeView: View {
                         }
                     }
                     .padding(8)
-                    .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius))
+                    .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
                 }
                 HStack {
                     Spacer()
@@ -88,6 +84,10 @@ struct WelcomeView: View {
             }
         }
         .frame(width: 400)
+        .task(id: model.copied) {
+            guard model.copied, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+            withAnimation(Theme.quick) { model.copied = false }
+        }
     }
 
     private func permission(_ title: String, detail: String, granted: Bool, request: @escaping () -> Void) -> some View {
@@ -95,6 +95,8 @@ struct WelcomeView: View {
             Image(systemName: granted ? "checkmark.circle.fill" : "circle.dashed")
                 .foregroundStyle(granted ? .green : .secondary)
                 .contentTransition(.symbolEffect(.replace))
+                // Granting a permission is rare and was the hard part, so the check gets a small bounce.
+                .symbolEffect(.bounce, value: granted && !reduceMotion)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(Theme.body)
                 Text(detail).font(Theme.caption).foregroundStyle(.secondary)
@@ -104,5 +106,20 @@ struct WelcomeView: View {
         }
         .padding(10)
         .animation(Theme.quick, value: granted)
+    }
+}
+
+/// A key on the shortcut line: a little raised, the way the key under your finger is.
+private struct Keycap: View {
+    let key: String
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Text(key)
+            .font(.system(size: 13, weight: .medium, design: .rounded))
+            .frame(minWidth: 26, minHeight: 26)
+            .background(.white.opacity(0.10), in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.10), lineWidth: 0.5))
+            .background(shape.fill(.black.opacity(0.5)).offset(y: 1.5))
     }
 }

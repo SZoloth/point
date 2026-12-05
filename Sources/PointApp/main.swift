@@ -15,6 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var board: PinBoard!
     private var editor: FloatingPanel?
     private var marker: NSPanel?
+    private let markerNumber = MarkerNumber()
+    /// The draft the open editor belongs to. Save and Cancel do nothing once it has moved on,
+    /// so a key press reaching the editor while it fades out can't act twice.
+    private var editorDraft: String?
     private var hotKeys: [HotKey] = []
     private var timer: Timer?
     private var toast: FloatingPanel?
@@ -41,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         mode.onPick = { [weak self] p in self?.pick(at: p) }
+        PinState.shared.onPinHover = { [weak self] in self?.mode.clearHover() }
         mode.onExit = { [weak self] in
             guard let self else { return }
             closeEditor()
@@ -109,6 +114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         board.refresh()
         let open = (try? store.open()) ?? []
         toolbar.model.count = open.count
+        // The draft's number follows the open notes, in case the agent closes one while you type.
+        markerNumber.value = open.count + 1
         toolbar.model.waiting = open.filter(\.needsReply).count
         if welcomePanel?.isVisible == true { welcome.refresh() }
     }
@@ -122,13 +129,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let panel = welcomePanel else { return }
         let screen = NSScreen.main?.visibleFrame ?? .zero
         let size = panel.fittingContentSize
-        panel.setFrame(CGRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - screen.height * 0.18, width: size.width, height: size.height), display: true)
+        panel.place(CGRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - screen.height * 0.18, width: size.width, height: size.height))
         NSApp.activate()
-        panel.orderFrontRegardless()
+        // A centred window grows from its centre; one already on screen just comes forward,
+        // unless it's still fading out from a moment ago.
+        if !panel.isVisible || !panel.presence.shown { panel.present(from: .center) } else { panel.orderFrontRegardless() }
         panel.makeKey()
     }
 
-    private func hideWelcome() { welcomePanel?.orderOut(nil) }
+    private func hideWelcome() { welcomePanel?.dismiss() }
 
     private var mcpCommand: String {
         let cli = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/point").path
@@ -167,8 +176,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         mode.suspend()
         board.hideAll()
         toolbar.conceal()
+        board.concealThread()
         // Let the window server drop the overlay before the screenshot.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
+            // Pointing may have been stopped (Esc, the toolbar) while the overlay was down.
+            guard mode.isActive else {
+                board.revealThread()
+                return
+            }
             let draft: Annotation
             do {
                 draft = try Pinner.annotation(at: point, comment: "")
@@ -176,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 log("pick failed: \(error)")
                 showToast("\(error)")
                 toolbar.reveal()
+                board.revealThread()
                 mode.resume()
                 return
             }
@@ -194,43 +210,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 source: draft.sourceFile.map { URL(fileURLWithPath: $0).lastPathComponent },
                 details: details,
                 onSave: { [weak self] text, intent, severity in
+                    guard let self, editorDraft == draft.id else { return }
                     var a = draft
                     a.comment = text
                     a.intent = intent
                     a.severity = severity
-                    self?.save(a)
+                    save(a)
                 },
                 onCancel: { [weak self] in
+                    guard let self, editorDraft == draft.id else { return }
                     if let shot = draft.native?.screenshot { try? FileManager.default.removeItem(atPath: shot) }
-                    self?.closeEditor()
-                    self?.mode.resume()
-                    self?.board.refresh()
+                    closeEditor()
+                    mode.resume()
+                    board.refresh()
                 })
             toolbar.reveal()
+            board.revealThread()
             closeEditor()
+            markerNumber.value = ((try? store.open().count) ?? 0) + 1
             showMarker(at: point)
             let panel = FloatingPanel(content: view, size: CGSize(width: 300, height: 160))
             panel.show(at: point)
             editor = panel
+            editorDraft = draft.id
         }
     }
 
     /// Marks the spot you clicked while you write, so you can see which element the note is for.
+    /// It shows the number the note will get, so the pin that replaces it reads as the same object.
     private func showMarker(at point: CGPoint) {
-        let p = NSPanel(contentRect: CGRect(x: point.x - Theme.pinSize / 2, y: Geometry.primaryHeight - point.y - Theme.pinSize / 2, width: Theme.pinSize, height: Theme.pinSize),
+        let side = Theme.pinSize + PinPanel.margin * 2
+        let p = NSPanel(contentRect: CGRect(x: point.x - side / 2, y: Geometry.primaryHeight - point.y - side / 2, width: side, height: side),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .popUpMenu
         p.backgroundColor = .clear
         p.isOpaque = false
         p.ignoresMouseEvents = true
-        p.contentView = NSHostingView(rootView: PendingMarker())
+        p.contentView = NSHostingView(rootView: PendingMarker(number: markerNumber).frame(width: side, height: side))
         p.orderFrontRegardless()
         marker = p
     }
 
     private func closeEditor() {
-        editor?.close()
+        editor?.dismiss()
         editor = nil
+        editorDraft = nil
         marker?.close()
         marker = nil
     }
@@ -324,19 +348,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// A short message above the toolbar's spot, bottom right, away from the content you're pointing at.
     private func showToast(_ message: String) {
-        toast?.close()
+        toast?.dismiss()
         let view = Surface(padding: 10) {
             Text(message).font(Theme.body).frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
         }
         let panel = FloatingPanel(content: view, size: CGSize(width: 320, height: 60))
-        panel.ignoresMouseEvents = true
+        panel.clickThrough = true
         let screen = NSScreen.main?.visibleFrame ?? .zero
         let size = panel.fittingContentSize
         let bottom = (toolbar.frame?.maxY ?? screen.minY + 12) + 8
-        panel.setFrame(CGRect(x: screen.maxX - size.width - 20, y: bottom, width: size.width, height: size.height), display: true)
-        panel.orderFrontRegardless()
+        panel.place(CGRect(x: screen.maxX - size.width - 20, y: bottom, width: size.width, height: size.height), keepingBottomRight: true)
+        // It rises out of the toolbar it sits on.
+        panel.present(from: .bottom)
         toast = panel
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak panel] in panel?.close() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak panel] in panel?.dismiss() }
     }
 }
 
