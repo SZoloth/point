@@ -264,7 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let session = try store.session(forURL: a.url ?? "app://unknown")
             try store.add(a, to: session.id)
         } catch {
-            showToast("Couldn't save the note: \(error). Your text is still here.")
+            showToast("Couldn't save the note: \(error)")
             return
         }
         closeEditor()
@@ -288,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func copiedMessage(_ count: Int) -> String {
-        count == 0 ? "No open notes to copy." : "Copied \(noteCount(count)) as Markdown."
+        count == 0 ? "No open notes to copy." : "Copied \(noteCount(count))."
     }
 
     // MARK: Menu
