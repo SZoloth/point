@@ -88,6 +88,10 @@ public final class MCPServer: @unchecked Sendable {
         let result: Any
         switch method {
         case "initialize":
+            // Tell the running app an agent is here, without holding up the handshake.
+            let name = (params["clientInfo"] as? [String: Any])?["name"] as? String ?? ""
+            let client = self.client
+            DispatchQueue.global().async { _ = try? client.request("POST", "agents", body: ["name": name], timeout: 2) }
             result = [
                 "protocolVersion": (params["protocolVersion"] as? String).flatMap { Self.protocolVersions.contains($0) ? $0 : nil } ?? Self.protocolVersions[0],
                 "capabilities": ["tools": [:]],

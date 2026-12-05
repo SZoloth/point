@@ -20,10 +20,35 @@ enum Theme {
     static let exit = Animation.timingCurve(0.4, 0, 1, 1, duration: 0.12)
     static let exitDuration = 0.12
     static let acknowledged = Color.orange
+    /// Pins, the draft marker and the hover ring wear the colour picked during onboarding.
+    static var pin: Color { PinColor.current.color }
 
     /// Fades in while moving a few points; with Reduce Motion it only fades.
     static func rise(_ y: CGFloat, reduceMotion: Bool) -> AnyTransition {
         reduceMotion ? .opacity : .opacity.combined(with: .offset(y: y))
+    }
+}
+
+/// The pin colours on offer. Orange, green and red are left out: they mean "agent is on it",
+/// "resolved" and "waiting on you".
+enum PinColor: String, CaseIterable, Identifiable {
+    case blue, indigo, purple, teal, graphite
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .blue: .blue
+        case .indigo: .indigo
+        case .purple: .purple
+        case .teal: .teal
+        case .graphite: Color(white: 0.5)
+        }
+    }
+
+    static var current: PinColor {
+        get { UserDefaults.standard.string(forKey: "pinColor").flatMap(PinColor.init) ?? .blue }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "pinColor") }
     }
 }
 
@@ -113,4 +138,20 @@ struct FieldBackground: ViewModifier {
 
 extension View {
     func fieldBackground(focused: Bool) -> some View { modifier(FieldBackground(focused: focused)) }
+}
+
+/// A toast's leading symbol, which bounces once as the toast arrives.
+struct ToastSymbol: View {
+    let name: String
+    @State private var arrived = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Image(systemName: name)
+            .font(.system(size: 15))
+            .foregroundStyle(.green)
+            .symbolEffect(.bounce, value: arrived)
+            .onAppear { if !reduceMotion { arrived = true } }
+            .accessibilityHidden(true)
+    }
 }

@@ -39,7 +39,7 @@ final class OverlayView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.withAlphaComponent(0.04).cgColor
-        let accent = NSColor.controlAccentColor
+        let accent = NSColor(Theme.pin)
         ring.borderColor = accent.cgColor
         ring.borderWidth = 2
         ring.cornerRadius = 4
@@ -121,6 +121,10 @@ final class AnnotateMode {
     /// so the highlight always reflects where the pointer stopped.
     private var trailing: CGPoint?
     var onPick: ((CGPoint) -> Void)?
+    /// A target Point draws itself, checked before anything else: the onboarding practice button.
+    var override: ((CGPoint) -> Target?)?
+    /// Only `override` targets count: nothing else highlights, and the app ignores other clicks.
+    var exclusive = false
     var onExit: (() -> Void)?
     var isActive: Bool { !panels.isEmpty }
 
@@ -191,6 +195,14 @@ final class AnnotateMode {
         }
         trailing = nil
         lastHit = Date()
+        if let t = override?(p) {
+            views.forEach { $0.target = t }
+            return
+        }
+        if exclusive {
+            views.forEach { $0.target = nil }
+            return
+        }
         // The overlay is the key window, so it hears every move, including over Point's own pins and panels.
         // There, the pin or panel is what's being pointed at, not the element underneath.
         if coversOwnWindow(Geometry.toAppKit(CGRect(origin: p, size: .zero)).origin) {

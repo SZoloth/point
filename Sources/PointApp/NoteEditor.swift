@@ -157,7 +157,7 @@ struct PendingMarker: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        PinFace(number: number.value, color: .accentColor)
+        PinFace(number: number.value, color: Theme.pin)
             .opacity(0.9)
             .scaleEffect(shown ? 1 : 0.6)
             .opacity(shown ? 1 : 0)

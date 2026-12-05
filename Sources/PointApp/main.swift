@@ -25,6 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let toolbar = ToolbarPanel()
     private let welcome = WelcomeModel()
     private var welcomePanel: FloatingPanel?
+    private let onboarding = OnboardingModel()
+    private var onboardingPanel: FloatingPanel?
+    private var keyMonitors: [Any] = []
+    /// Open notes at the last refresh, to notice the first one an agent resolves.
+    private var lastOpen: Set<String> = []
 
     func applicationDidFinishLaunching(_ note: Notification) {
         do {
@@ -45,6 +50,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         mode.onPick = { [weak self] p in self?.pick(at: p) }
+        mode.override = { [weak self] p in
+            guard let rect = self?.practiceRect(), rect.insetBy(dx: -3, dy: -3).contains(p) else { return nil }
+            return Target(frame: rect, name: "Button “Save” · ProfileView.swift:14")
+        }
         PinState.shared.onPinHover = { [weak self] in self?.mode.clearHover() }
         mode.onExit = { [weak self] in
             guard let self else { return }
@@ -52,6 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             toolbar.hide()
             board.showAll = false
             board.refresh()
+            onboardingPanel?.level = .popUpMenu
+            mode.exclusive = false
+            if [.pointing, .writing].contains(onboarding.practice) { onboarding.practice = .idle }
         }
         let tb = toolbar.model
         tb.onTogglePins = { [weak self] in
@@ -70,7 +82,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let optShift = optionKey | shiftKey
         hotKeys = [
-            HotKey(keyCode: kVK_ANSI_A, modifiers: optShift) { [weak self] in self?.toggleAnnotate() },
+            HotKey(keyCode: kVK_ANSI_A, modifiers: optShift) { [weak self] in
+                self?.pressKeycap("A")
+                self?.toggleAnnotate()
+            },
             HotKey(keyCode: kVK_ANSI_C, modifiers: optShift) { [weak self] in
                 guard let self else { return }
                 showToast(copiedMessage(copyOpen()))
@@ -92,7 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         log("launched trusted=\(Inspector.isTrusted) port=\(server?.port ?? 0)")
         let defaults = UserDefaults.standard
-        if !defaults.bool(forKey: "welcomed") || !welcome.warnings.isEmpty {
+        if !OnboardingModel.isComplete {
+            defaults.set(true, forKey: "welcomed")
+            showOnboarding()
+        } else if !defaults.bool(forKey: "welcomed") || !welcome.warnings.isEmpty {
             defaults.set(true, forKey: "welcomed")
             showWelcome()
         } else {
@@ -115,9 +133,137 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let open = (try? store.open()) ?? []
         toolbar.model.count = open.count
         // The draft's number follows the open notes, in case the agent closes one while you type.
-        markerNumber.value = open.count + 1
+        if editorDraft != Self.practiceDraft { markerNumber.value = open.count + 1 }
+        celebrateFirstFix(open: Set(open.map(\.id)))
         toolbar.model.waiting = open.filter(\.needsReply).count
         if welcomePanel?.isVisible == true { welcome.refresh() }
+    }
+
+    // MARK: Onboarding
+
+    private static let practiceDraft = "practice"
+
+    private func showOnboarding() {
+        let model = onboarding
+        model.mcpCommand = mcpCommand
+        model.hotkeyAvailable = hotKeys.first?.isRegistered ?? false
+        model.onRelaunch = { [weak self] in self?.relaunch() }
+        // Leaving the practice step (Back, Skip, Continue) also stops its pointing.
+        model.onStepChange = { [weak self] step in
+            guard let self, step != .practice, mode.exclusive else { return }
+            mode.exit()
+        }
+        model.onStartPointing = { [weak self] in
+            guard let self, !mode.isActive else { return }
+            toggleAnnotate()
+        }
+        model.onFinish = { [weak self] in
+            guard let self else { return }
+            onboardingPanel?.dismiss()
+            keyMonitors.forEach(NSEvent.removeMonitor)
+            keyMonitors = []
+        }
+        if onboardingPanel == nil {
+            onboardingPanel = FloatingPanel(content: OnboardingView(model: model), size: CGSize(width: OnboardingView.width, height: OnboardingView.height))
+        }
+        guard let panel = onboardingPanel else { return }
+        let screen = NSScreen.main?.visibleFrame ?? .zero
+        let size = panel.fittingContentSize
+        panel.place(CGRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - screen.height * 0.14, width: size.width, height: size.height))
+        NSApp.activate()
+        panel.present(from: .center)
+        panel.makeKey()
+        watchModifierKeys()
+    }
+
+    /// Presses the ⌥ and ⇧ keycaps in the practice step as you hold them.
+    private func watchModifierKeys() {
+        guard keyMonitors.isEmpty else { return }
+        let update: (NSEvent) -> Void = { [weak self] e in
+            guard let self else { return }
+            var held = onboarding.held.intersection(["A"])
+            if e.modifierFlags.contains(.option) { held.insert("⌥") }
+            if e.modifierFlags.contains(.shift) { held.insert("⇧") }
+            onboarding.held = held
+        }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: { e in MainActor.assumeIsolated { update(e) } }) {
+            keyMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { e in
+            MainActor.assumeIsolated { update(e) }
+            return e
+        }) {
+            keyMonitors.append(local)
+        }
+    }
+
+    /// The shortcut's A never reaches a key monitor (the hot key takes it), so it's pressed in here.
+    private func pressKeycap(_ key: String) {
+        guard onboardingPanel?.isVisible == true else { return }
+        onboarding.held.insert(key)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.onboarding.held.remove(key) }
+    }
+
+    /// The practice Save button in global top-left coordinates, while the practice step is on screen.
+    private func practiceRect() -> CGRect? {
+        guard onboarding.step == .practice, onboarding.practice != .fixed, let panel = onboardingPanel, panel.isVisible else { return nil }
+        let r = onboarding.practiceButton
+        guard r.width > 0 else { return nil }
+        return CGRect(x: panel.frame.minX + r.minX, y: Geometry.primaryHeight - panel.frame.maxY + r.minY, width: r.width, height: r.height)
+    }
+
+    /// Clicking the practice button opens the real editor, but the note stays on this Mac:
+    /// a pretend agent answers it inside the onboarding window.
+    private func practicePick(at point: CGPoint) {
+        mode.suspend()
+        onboarding.practice = .writing
+        let view = NoteEditor(
+            title: "Button “Save”",
+            source: "ProfileView.swift:14",
+            details: ["Practice: this note stays on your Mac"],
+            onSave: { [weak self] text, _, _ in
+                guard let self, editorDraft == Self.practiceDraft else { return }
+                closeEditor()
+                mode.exit()
+                onboarding.practiceSent(text)
+            },
+            onCancel: { [weak self] in
+                guard let self, editorDraft == Self.practiceDraft else { return }
+                closeEditor()
+                onboarding.practice = .pointing
+                mode.resume()
+            })
+        closeEditor()
+        markerNumber.value = 1
+        showMarker(at: point)
+        let panel = FloatingPanel(content: view, size: CGSize(width: 300, height: 160))
+        panel.show(at: point)
+        editor = panel
+        editorDraft = Self.practiceDraft
+    }
+
+    /// macOS applies a Screen Recording grant only to a fresh launch. Onboarding resumes where it was.
+    private func relaunch() {
+        let bundle = Bundle.main.bundleURL
+        let target = bundle.pathExtension == "app" ? bundle.path : (ProcessInfo.processInfo.arguments.first ?? "")
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", bundle.pathExtension == "app" ? "sleep 1; open \"$0\"" : "sleep 1; \"$0\" >/dev/null 2>&1 &", target]
+        try? task.run()
+        NSApp.terminate(nil)
+    }
+
+    /// The first note an agent resolves gets a moment of its own, once.
+    private func celebrateFirstFix(open: Set<String>) {
+        defer { lastOpen = open }
+        let key = "celebratedFirstFix"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        for id in lastOpen.subtracting(open) {
+            guard let a = try? store.annotation(id), a.status == .resolved, a.resolvedBy != "human" else { continue }
+            UserDefaults.standard.set(true, forKey: key)
+            showToast("Your agent fixed its first note.", symbol: "checkmark.circle.fill")
+            return
+        }
     }
 
     // MARK: Welcome
@@ -144,12 +290,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let path = FileManager.default.isExecutableFile(atPath: cli) ? cli : "point"
         let port = server?.port ?? 4848
         let env = port == 4848 ? "" : "-e POINT_URL=http://127.0.0.1:\(port) "
-        return "claude mcp add point \(env)-- \"\(path)\" mcp"
+        // User scope, so every Claude Code session can reach Point, not just the project it was added from.
+        return "claude mcp add --scope user point \(env)-- \"\(path)\" mcp"
     }
 
     private func startServer() {
         let port = UInt16(ProcessInfo.processInfo.environment["POINT_PORT"] ?? "") ?? 4848
         let s = HTTPServer(store: store, port: port)
+        s.onAgent = { [weak self] name in
+            Task { @MainActor in self?.onboarding.agentName = name }
+        }
         do {
             try s.start()
             server = s
@@ -170,9 +320,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         board.showAll = true
         mode.enter()
         toolbar.show()
+        // During the practice step the onboarding window becomes just another window to point at.
+        // Only the practice button can be picked, so a missed click can't capture a real note.
+        if onboarding.step == .practice, onboarding.practice != .fixed, onboardingPanel?.isVisible == true {
+            onboardingPanel?.level = .floating
+            mode.exclusive = true
+            if onboarding.practice == .idle { onboarding.practice = .pointing }
+        }
     }
 
     private func pick(at point: CGPoint) {
+        if let rect = practiceRect(), rect.insetBy(dx: -3, dy: -3).contains(point) {
+            practicePick(at: point)
+            return
+        }
+        // A miss during practice stops pointing instead of capturing, so Back and Skip work on the next click.
+        if mode.exclusive {
+            mode.exit()
+            return
+        }
         mode.suspend()
         board.hideAll()
         toolbar.conceal()
@@ -343,10 +509,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// A short message above the toolbar's spot, bottom right, away from the content you're pointing at.
-    private func showToast(_ message: String) {
+    private func showToast(_ message: String, symbol: String? = nil) {
         toast?.dismiss()
         let view = Surface(padding: 10) {
-            Text(message).font(Theme.body).frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                if let symbol { ToastSymbol(name: symbol) }
+                Text(message).font(Theme.body).frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            }
         }
         let panel = FloatingPanel(content: view, size: CGSize(width: 320, height: 60))
         panel.clickThrough = true

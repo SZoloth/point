@@ -27,12 +27,19 @@ cp -R dist/Point.app /Applications/
 open /Applications/Point.app
 ```
 
-The first time Point opens, a setup window shows the shortcut and asks for two permissions: **Accessibility**, so Point can read elements, and **Screen Recording**, so it can save screenshots. Open Point again from Finder or Spotlight to bring the window back; it's also the way in if a full menu bar hides Point's icon.
+The first time Point opens, it walks you through setup:
 
-Connect Claude Code (the setup window has a **Copy** button for this):
+1. Pick a pin colour.
+2. Grant **Accessibility**, so Point can read elements, and optionally **Screen Recording**, so it can attach screenshots. macOS reopens Point after a Screen Recording grant, and setup picks up where it left off.
+3. Practise on a button that's out of line: press ⌥⇧A, click it, write a note, and watch a pretend agent fix it. The practice note never leaves the window.
+4. Copy the command that connects Claude Code. The step ticks itself when Claude Code connects. A second option also starts a Claude Code session that waits for your notes and fixes each one.
+
+Later, open Point again from Finder or Spotlight to bring back the setup window with the shortcut and permissions. It's also the way in if a full menu bar hides Point's icon.
+
+Connect Claude Code by hand:
 
 ```sh
-claude mcp add point -- /Applications/Point.app/Contents/MacOS/point mcp
+claude mcp add --scope user point -- /Applications/Point.app/Contents/MacOS/point mcp
 ```
 
 Any MCP client works the same way: run `point mcp` as a stdio server.

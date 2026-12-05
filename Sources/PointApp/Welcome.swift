@@ -110,16 +110,21 @@ struct WelcomeView: View {
 }
 
 /// A key on the shortcut line: a little raised, the way the key under your finger is.
-private struct Keycap: View {
+/// `lit` presses it in and colours it, for the onboarding practice that watches your keys.
+struct Keycap: View {
     let key: String
+    var lit = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         Text(key)
             .font(.system(size: 13, weight: .medium, design: .rounded))
+            .foregroundStyle(lit ? .white : .primary)
             .frame(minWidth: 26, minHeight: 26)
-            .background(.white.opacity(0.10), in: shape)
+            .background(lit ? Theme.pin : .white.opacity(0.10), in: shape)
             .overlay(shape.strokeBorder(.white.opacity(0.10), lineWidth: 0.5))
-            .background(shape.fill(.black.opacity(0.5)).offset(y: 1.5))
+            .background(shape.fill(.black.opacity(0.5)).offset(y: lit ? 0.5 : 1.5))
+            .offset(y: lit ? 1 : 0)
+            .animation(Theme.quick, value: lit)
     }
 }
