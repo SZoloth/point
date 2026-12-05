@@ -446,3 +446,16 @@ func sample(_ comment: String = "Button is misaligned") -> Annotation {
     }
 }
 
+
+@Suite struct ScreenshotFolderTests {
+    /// POINT_SHOTS moves screenshots, so a test run never writes into ~/.point.
+    @Test func shotsFollowTheOverride() {
+        let dir = Store.screenshotDirectory(override: "/tmp/point-test/shots", create: false)
+        #expect(dir.path == "/tmp/point-test/shots")
+    }
+
+    @Test func shotsDefaultToHome() {
+        let dir = Store.screenshotDirectory(override: nil, create: false)
+        #expect(dir.path.hasSuffix("/.point/shots"))
+    }
+}

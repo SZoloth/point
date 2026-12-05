@@ -172,8 +172,15 @@ public final class Store: @unchecked Sendable {
     /// Where Point keeps element screenshots, each named `<annotation id>.png`. Notes arrive over HTTP,
     /// so a note's screenshot path is untrusted: Point deletes only the note's own file in this folder.
     public static var screenshotDirectory: URL {
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".point/shots")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        screenshotDirectory(override: ProcessInfo.processInfo.environment["POINT_SHOTS"])
+    }
+
+    /// ~/.point/shots, unless POINT_SHOTS names another folder (test runs, so they stay out of the real one).
+    /// Every process that touches screenshots (app, MCP, CLI) reads the same variable.
+    static func screenshotDirectory(override: String?, create: Bool = true) -> URL {
+        let dir = override.map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".point/shots")
+        if create { try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         return dir.resolvingSymlinksInPath()
     }
 
