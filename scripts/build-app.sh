@@ -14,6 +14,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/PointApp" "$APP/Contents/MacOS/PointApp"
 cp "$BIN/point" "$APP/Contents/MacOS/point"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp Resources/dial.js "$APP/Contents/Resources/dial.js"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -27,6 +28,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>NSAppleEventsUsageDescription</key><string>Dial changes the CSS of web pages you're building in Chrome while you drag its sliders.</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -43,7 +45,7 @@ IDENTITY="${POINT_SIGN_IDENTITY:-$(find_identity "Developer ID Application")}"
 IDENTITY="${IDENTITY:-$(find_identity "Apple Development")}"
 IDENTITY="${IDENTITY:--}"
 codesign --force --options runtime --sign "$IDENTITY" "$APP/Contents/MacOS/point"
-codesign --force --options runtime --sign "$IDENTITY" "$APP"
+codesign --force --options runtime --entitlements Resources/Point.entitlements --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 if codesign -d -r- "$APP" 2>&1 | grep -q "designated => cdhash"; then
   echo "warning: signed ad hoc, so macOS forgets Point's permissions after every rebuild" >&2

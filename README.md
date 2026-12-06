@@ -55,6 +55,7 @@ Any MCP client works the same way: run `point mcp` as a stdio server.
 | Esc or right-click | Stop pointing |
 | ⌥⇧C | Copy every open note as Markdown |
 | ⌥⇧P | Start or stop pulling (see below) |
+| ⌥⇧D | Dial the web element under the pointer (see below) |
 
 While you point, a toolbar in the bottom-right corner shows how many notes are open. Its buttons hide the pins, copy the notes as Markdown for pasting into a chat, clear them all (it asks first), and stop pointing. Point never touches your clipboard unless you ask it to.
 
@@ -88,6 +89,12 @@ Screenshot: ~/.point/shots/ann_62a80390acdf.png
 ```
 
 The MCP server has twelve tools: `point_get_all_pending`, `point_get_pending`, `point_list_sessions`, `point_get_session`, `point_acknowledge`, `point_reply`, `point_resolve`, `point_dismiss`, `point_get_screenshot`, `point_watch_annotations`, `point_get_pulls` and `point_get_pull`. `point_get_screenshot` returns a note's picture as an image, so the agent sees it without reading files. `point_watch_annotations` blocks until you pin something or reply to a note the agent already has, so an agent can run in a loop and pick up notes and answers as you make them.
+
+## Dial: tune a web page's CSS with sliders
+
+Point at an element in a web page you're building in Chrome and press ⌥⇧D. Point finds the CSS rules that style it and turns each number they set (padding, gap, radius, font size, line height and the like) into a slider. Dragging changes the page as you go. **Save** writes the new values into the stylesheet or the page's `<style>` block they came from; **Esc** puts the page back. **Parent** moves to the element around the one you pointed at.
+
+Dial needs Chrome's **View › Developer › Allow JavaScript from Apple Events**, and macOS asks once whether Point may control Chrome. It writes only to local files (`file://` pages), and only when it finds exactly one rule with that selector and one declaration of the property; anything else is copied to the clipboard as Markdown for your agent. Shorthands with several values (`padding: 8px 12px`) and pages served from a dev server aren't covered yet. It works on pages, not on other Mac apps: macOS doesn't let one app restyle another.
 
 ## Pull: grab someone else's UI as a reference
 
