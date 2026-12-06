@@ -28,7 +28,22 @@ public enum Pinner {
     ) throws -> Annotation {
         guard Inspector.isTrusted else { throw Failure.notTrusted }
         guard let e = Inspector.element(at: point, excluding: pid) else { throw Failure.nothingThere(point) }
-        let captured = Inspector.describe(e)
+        return try annotation(of: e, at: point, comment: comment, intent: intent, severity: severity, screenshot: screenshot)
+    }
+
+    /// Captures `element`, which the caller already chose, and builds its annotation. `point` is where the pin sits.
+    /// Throws `nothingThere` when the app has dropped the element since it was chosen. Does not store it.
+    public static func annotation(
+        of element: AXUIElement,
+        at point: CGPoint,
+        comment: String,
+        intent: Annotation.Intent? = nil,
+        severity: Annotation.Severity? = nil,
+        screenshot: Bool = true
+    ) throws -> Annotation {
+        guard Inspector.isTrusted else { throw Failure.notTrusted }
+        guard Inspector.isValid(element) else { throw Failure.nothingThere(point) }
+        let captured = Inspector.describe(element)
         var a = Inspector.annotation(for: captured, comment: comment, at: point)
         a.intent = intent
         a.severity = severity

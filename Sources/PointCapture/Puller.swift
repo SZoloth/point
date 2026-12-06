@@ -7,13 +7,21 @@ public enum Puller {
     public static func element(at point: CGPoint, intent: String? = nil, screenshot: Bool = true, excluding pid: pid_t = getpid(), deadline: Date = .distantFuture) throws -> Pull {
         guard Inspector.isTrusted else { throw Pinner.Failure.notTrusted }
         guard let e = Inspector.element(at: point, excluding: pid) else { throw Pinner.Failure.nothingThere(point) }
-        let c = Inspector.describe(e)
+        return try element(e, at: point, intent: intent, screenshot: screenshot, deadline: deadline)
+    }
+
+    /// Captures `element`, which the caller already chose, as a reference. `point` stands in for a frame the element lacks.
+    /// Throws `nothingThere` when the app has dropped the element since it was chosen. Does not store it.
+    public static func element(_ element: AXUIElement, at point: CGPoint = .zero, intent: String? = nil, screenshot: Bool = true, deadline: Date = .distantFuture) throws -> Pull {
+        guard Inspector.isTrusted else { throw Pinner.Failure.notTrusted }
+        guard Inspector.isValid(element) else { throw Pinner.Failure.nothingThere(point) }
+        let c = Inspector.describe(element)
         let n = c.native
         let frame = n.screenFrame?.cg ?? CGRect(origin: point, size: .zero)
-        var p = Pull(label: "\(n.appName) · \(Inspector.pullName(e))", appName: n.appName, screenFrame: Rect(frame))
+        var p = Pull(label: "\(n.appName) · \(Inspector.pullName(element))", appName: n.appName, screenFrame: Rect(frame))
         fill(&p, from: c, intent: intent)
         p.role = Pull.safeRole(n.role)
-        p.children = Inspector.children(of: e, within: frame, deadline: deadline)
+        p.children = Inspector.children(of: element, within: frame, deadline: deadline)
         if screenshot, frame.width > 0, frame.height > 0 { attach(to: &p, frame: frame, margin: 24, deadline: deadline) }
         return p
     }
