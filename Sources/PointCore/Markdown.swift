@@ -54,11 +54,15 @@ public enum Markdown {
     static func block(_ a: Annotation, number: Int, detail: Detail, pulls: [Pull] = []) -> [String] {
         var lines = noteLines(a, number: number, detail: detail)
         let cited = pullNumbers(in: a.comment).compactMap { n in pulls.first { $0.number == n } }
-        if !cited.isEmpty {
-            lines.append("References: " + cited.map { p in
-                "Pull \(p.number) (\(inline(p.label)))" + (p.screenshot.map { ", screenshot \(oneLine($0))" } ?? "")
-            }.joined(separator: "; "))
+        let sets = PullSet.group(pulls)
+        let citedSets = PullSet.mentions(in: a.comment).compactMap { n in sets.first { $0.name == n } }
+        var refs = cited.map { p in
+            "Pull \(p.number) (\(inline(p.label)))" + (p.screenshot.map { ", screenshot \(oneLine($0))" } ?? "")
         }
+        refs += citedSets.map { s in
+            "Set @\(s.name), one look across " + s.pulls.map { "Pull \($0.number)" }.joined(separator: ", ") + " (point_get_pull_set)"
+        }
+        if !refs.isEmpty { lines.append("References: " + refs.joined(separator: "; ")) }
         return lines
     }
 
@@ -136,11 +140,12 @@ public enum Markdown {
         return pulls.map { pullBlock($0).joined(separator: "\n") }.joined(separator: "\n\n") + "\n"
     }
 
-    static func pullBlock(_ p: Pull) -> [String] {
-        var lines = [
-            "## Reference, not a bug: Pull \(p.number) · \(inline(p.label))",
-            "Use this as inspiration. Match its feel with this project's own tokens and components; don't copy its markup, copy or images.",
-        ]
+    /// `guidance` is off inside a set, whose header already says how to use the pulls.
+    static func pullBlock(_ p: Pull, guidance: Bool = true) -> [String] {
+        var lines = ["## Reference, not a bug: Pull \(p.number) · \(inline(p.label))"]
+        if guidance {
+            lines.append("Use this as inspiration. Match its feel with this project's own tokens and components; don't copy its markup, copy or images.")
+        }
         if let i = p.intent, !i.isEmpty { lines.append("Intent: \(oneLine(i))") }
         let from = [inline(p.appName), p.windowTitle.map { "“\(inline($0))”" }, p.url.map(inline)].compactMap { $0 }.joined(separator: " ")
         lines.append("From: \(from)")
@@ -153,7 +158,33 @@ public enum Markdown {
                 return "\(inline(c.role)) at \(whole(c.frame.x)),\(whole(c.frame.y)) \(whole(c.frame.width))×\(whole(c.frame.height))"
             }.joined(separator: "; "))
         }
+        if let sets = p.sets, !sets.isEmpty { lines.append("Sets: " + sets.map { "@" + $0 }.joined(separator: ", ")) }
         if let shot = p.screenshot { lines.append("Screenshot: \(oneLine(shot))") }
         return lines
+    }
+
+    /// A set as one reference: what its pulls share first, then each pull in full.
+    public static func renderSet(_ set: PullSet) -> String {
+        let n = set.pulls.count
+        var lines = [
+            "# Reference set, not a bug: @\(set.name) · \(n == 1 ? "1 pull" : "\(n) pulls")",
+            "Treat these as one look. Match what they share with this project's own tokens and components; don't copy their markup, copy or images.",
+        ]
+        let shared = set.sharedPalette
+        if !shared.isEmpty {
+            lines.append("Shared palette: " + shared.map { c in
+                "\(safeHex(c.hex)) \(Int((min(max(c.share, 0), 1) * 100).rounded()))%" + (n > 1 ? " (in \(c.pulls) of \(n))" : "")
+            }.joined(separator: ", "))
+        }
+        let intents = set.pulls.compactMap { p in p.intent.flatMap { $0.isEmpty ? nil : "Pull \(p.number): \(oneLine($0))" } }
+        if !intents.isEmpty { lines.append("What the person likes: " + intents.joined(separator: "; ")) }
+        let blocks = set.pulls.map { pullBlock($0, guidance: false).joined(separator: "\n") }
+        return ([lines.joined(separator: "\n")] + blocks).joined(separator: "\n\n") + "\n"
+    }
+
+    /// One line per set, for a list.
+    public static func renderSetList(_ sets: [PullSet]) -> String {
+        sets.map { s in "- @\(s.name): " + s.pulls.map { "Pull \($0.number) (\(inline($0.label)))" }.joined(separator: ", ") }
+            .joined(separator: "\n") + "\n"
     }
 }

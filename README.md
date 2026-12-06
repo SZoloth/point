@@ -88,7 +88,7 @@ Identifier: upload
 Screenshot: ~/.point/shots/ann_62a80390acdf.png
 ```
 
-The MCP server has twelve tools: `point_get_all_pending`, `point_get_pending`, `point_list_sessions`, `point_get_session`, `point_acknowledge`, `point_reply`, `point_resolve`, `point_dismiss`, `point_get_screenshot`, `point_watch_annotations`, `point_get_pulls` and `point_get_pull`. `point_get_screenshot` returns a note's picture as an image, so the agent sees it without reading files. `point_watch_annotations` blocks until you pin something or reply to a note the agent already has, so an agent can run in a loop and pick up notes and answers as you make them.
+The MCP server has fourteen tools: `point_get_all_pending`, `point_get_pending`, `point_list_sessions`, `point_get_session`, `point_acknowledge`, `point_reply`, `point_resolve`, `point_dismiss`, `point_get_screenshot`, `point_watch_annotations`, `point_get_pulls`, `point_get_pull`, `point_get_pull_sets` and `point_get_pull_set`. `point_get_screenshot` returns a note's picture as an image, so the agent sees it without reading files. `point_watch_annotations` blocks until you pin something or reply to a note the agent already has, so an agent can run in a loop and pick up notes and answers as you make them.
 
 ## Dial: tune a web page's CSS with sliders
 
@@ -111,6 +111,10 @@ Size: 120×32 pt
 Palette: #1A73E8 61%, #FFFFFF 33%
 Screenshot: ~/.point/shots/pull_4f1c2a9b7d03.png
 ```
+
+### Sets: several pulls as one look
+
+Type `@name` anywhere on a pull's card to file it in a set (`@brutal the thick borders`). Once a set exists, the card shows it as a chip you can click instead of typing. A pull can be in several sets. A note that says `@brutal` ("make this card feel like @brutal") cites the whole set, and an agent reads it with `point_get_pull_set`. The Markdown starts with the colours the pulls share and what you liked about each, followed by every pull. Each pull's submenu in the menu bar has a checkmark for every set, and each set has Copy as Markdown and Delete set. Deleting a set keeps its pulls. A set name starts with a letter and holds only letters, digits and hyphens. An `@` inside an email address or a URL never counts.
 
 ## Exact source lines in SwiftUI
 
@@ -149,6 +153,8 @@ point inspect --at 640,320         # what Point sees at a screen point
 point pending --detail forensic
 point pull --at 640,320 --intent "the quiet rounded button"   # save a reference
 point pulls                        # list pulls as Markdown
+point set brutal --add 3 --add 5   # put pulls in a set, then print the set
+point sets                         # list sets
 point resolve ann_123 --summary "Reduced to 12pt"
 ```
 

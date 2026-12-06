@@ -234,10 +234,13 @@ public final class HTTPServer: @unchecked Sendable {
         send(Routes(store: store).handle(req), req, conn)
     }
 
+    /// Every method a route answers to, so a browser's preflight allows each of them.
+    static let allowedMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+
     private func corsHeaders(_ req: HTTPRequest) -> String {
         let origin = req.headers["origin"] ?? ""
         guard !origin.isEmpty, Self.isAllowedOrigin(origin) else { return "" }
-        return "Access-Control-Allow-Origin: \(origin)\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Last-Event-ID\r\nVary: Origin\r\n"
+        return "Access-Control-Allow-Origin: \(origin)\r\nAccess-Control-Allow-Methods: \(Self.allowedMethods)\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Last-Event-ID\r\nVary: Origin\r\n"
     }
 
     /// Browsers may call the server only from origins listed exactly in `POINT_CORS_ORIGINS` (comma-separated).
