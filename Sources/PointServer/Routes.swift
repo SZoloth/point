@@ -85,6 +85,18 @@ public struct Routes {
                 let pull = try store.pull(idOrNumber: p[1])
                 try store.deletePull(pull.id)
                 return .json(["deleted": pull.id])
+            case ("GET", 1, "pull-sets"):
+                return .json(try store.pullSets())
+            case ("GET", 2, "pull-sets"):
+                return .json(try store.pullSet(p[1]))
+            case ("DELETE", 2, "pull-sets"):
+                let set = try store.pullSet(p[1])
+                try store.deletePullSet(set.name)
+                return .json(["deleted": "@" + set.name])
+            case ("PUT", 4, "pull-sets") where p[2] == "pulls":
+                return .json(try store.addPull(p[3], toSet: p[1]))
+            case ("DELETE", 4, "pull-sets") where p[2] == "pulls":
+                return .json(try store.removePull(p[3], fromSet: p[1]))
             default:
                 return .error(404, "no route for \(req.method) \(req.path)")
             }
@@ -92,6 +104,7 @@ public struct Routes {
             if case .notFound = e { return .error(404, e.description) }
             if case .conflict = e { return .error(409, e.description) }
             if case .invalidTransition = e { return .error(409, e.description) }
+            if case .invalid = e { return .error(400, e.description) }
             return .error(500, e.description)
         } catch let e as DecodingError {
             return .error(400, "invalid body: \(e)")

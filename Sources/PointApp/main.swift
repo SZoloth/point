@@ -606,7 +606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let image = draft.screenshot.flatMap(NSImage.init(contentsOfFile:))
         let shape = CGSize(width: draft.screenFrame.width, height: draft.screenFrame.height)
         let imageSize = PullLayout.fit(shape, in: PullLayout.cardImageMax)
-        let view = PullEditor(image: image, imageSize: imageSize,
+        let view = PullEditor(image: image, imageSize: imageSize, sets: ((try? store.pullSets()) ?? []).map(\.name),
                               onSave: { [weak self] intent in self?.savePull(intent: intent) },
                               onDiscard: { [weak self] in self?.discardPull() })
         let panel = FloatingPanel(content: view, size: CGSize(width: PullLayout.cardWidth, height: 320))
@@ -632,7 +632,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard var draft = pullDraft, let card = pullEditor else { return }
         pullDraft = nil
         pullEditor = nil
-        draft.intent = intent
+        let typed = PullSet.splitIntent(intent ?? "")
+        draft.intent = typed.intent
+        draft.sets = PullSet.names(typed.sets)
         let saved: Pull
         do {
             saved = try store.addPull(draft)
@@ -667,7 +669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pullDock?.dismiss()
         let shape = CGSize(width: pull.screenFrame.width, height: pull.screenFrame.height)
         let size = PullLayout.fit(shape, in: PullLayout.dockImageMax)
-        let view = PullDock(number: pull.number, image: image, imageSize: size, markdown: markdown,
+        let view = PullDock(number: pull.number, sets: pull.sets ?? [], image: image, imageSize: size, markdown: markdown,
                             onCopy: { [weak self] in self?.copyToPasteboard(markdown) },
                             onHover: { [weak self] inside in self?.scheduleDockExit(after: inside ? nil : 2.5) })
         let panel = FloatingPanel(content: view, size: CGSize(width: 240, height: 80))
@@ -1034,6 +1036,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func pullsMenu() -> NSMenuItem {
         let pulls = (try? store.pulls()) ?? []
+        let sets = PullSet.group(pulls)
         let parent = NSMenuItem(title: "Pulls (\(pulls.count))", action: nil, keyEquivalent: "")
         let sub = NSMenu()
         if pulls.isEmpty {
@@ -1043,6 +1046,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             sub.addItem(item("Copy all pulls", #selector(copyAllPulls)))
             sub.addItem(.separator())
+            for s in sets {
+                let mi = NSMenuItem(title: "@\(s.name) · \(s.pulls.count == 1 ? "1 pull" : "\(s.pulls.count) pulls")", action: nil, keyEquivalent: "")
+                let actions = NSMenu()
+                for (title, action) in [("Copy as Markdown", #selector(copyPullSet(_:))), ("Delete set", #selector(deletePullSet(_:)))] {
+                    let a = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                    a.representedObject = s.name
+                    a.target = self
+                    actions.addItem(a)
+                }
+                mi.submenu = actions
+                sub.addItem(mi)
+            }
+            if !sets.isEmpty { sub.addItem(.separator()) }
             for p in pulls.prefix(12) {
                 let mi = NSMenuItem(title: "Pull \(p.number) · \(p.label)".prefix(80).description, action: nil, keyEquivalent: "")
                 let actions = NSMenu()
@@ -1051,6 +1067,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     a.representedObject = p.id
                     a.target = self
                     actions.addItem(a)
+                }
+                if !sets.isEmpty {
+                    actions.addItem(.separator())
+                    for s in sets {
+                        let t = NSMenuItem(title: "@" + s.name, action: #selector(togglePullInSet(_:)), keyEquivalent: "")
+                        t.representedObject = [p.id, s.name]
+                        t.target = self
+                        t.state = (p.sets ?? []).contains(s.name) ? .on : .off
+                        actions.addItem(t)
+                    }
                 }
                 mi.submenu = actions
                 sub.addItem(mi)
@@ -1082,6 +1108,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let id = sender.representedObject as? String, let p = try? store.pull(idOrNumber: id) else { return }
         try? store.deletePull(id)
         showToast("Deleted Pull \(p.number).")
+    }
+
+    @objc private func copyPullSet(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, let set = try? store.pullSet(name) else { return }
+        copyToPasteboard(Markdown.renderSet(set))
+        showToast("Copied @\(set.name).")
+    }
+
+    /// Deleting a set keeps its pulls: only the grouping goes.
+    @objc private func deletePullSet(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        do {
+            try store.deletePullSet(name)
+            showToast("Deleted @\(name). Its pulls are still saved.")
+        } catch { showToast("Couldn't delete @\(name): \(error)") }
+    }
+
+    @objc private func togglePullInSet(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
+        do {
+            let p = sender.state == .on ? try store.removePull(pair[0], fromSet: pair[1]) : try store.addPull(pair[0], toSet: pair[1])
+            let inSet = (p.sets ?? []).contains(pair[1])
+            showToast(inSet ? "Added Pull \(p.number) to @\(pair[1])." : "Took Pull \(p.number) out of @\(pair[1]).")
+        } catch { showToast("Couldn't change @\(pair[1]): \(error)") }
     }
 
     @objc private func togglePins() { toolbar.model.onTogglePins() }

@@ -6,6 +6,7 @@ public enum StoreError: Error, CustomStringConvertible {
     case notFound(String)
     case conflict(String)
     case invalidTransition(from: String, to: String)
+    case invalid(String)
 
     public var description: String {
         switch self {
@@ -13,6 +14,7 @@ public enum StoreError: Error, CustomStringConvertible {
         case .notFound(let id): "not found: \(id)"
         case .conflict(let id): "already exists: \(id)"
         case .invalidTransition(let from, let to): "a \(from) note can't become \(to)"
+        case .invalid(let m): m
         }
     }
 }
@@ -323,6 +325,7 @@ public final class Store: @unchecked Sendable {
     public func addPull(_ pull: Pull) throws -> Pull {
         var p = pull
         p.createdAt = ISO8601DateFormatter().string(from: Date())
+        p.sets = PullSet.names(p.sets ?? [])
         try transaction {
             guard try query("SELECT id FROM pulls WHERE id = ?", p.id).isEmpty else { throw StoreError.conflict(p.id) }
             try run("INSERT INTO pull_numbers DEFAULT VALUES")
@@ -339,21 +342,82 @@ public final class Store: @unchecked Sendable {
 
     /// Takes "pull_…", "3", "#3" or "Pull 3".
     public func pull(idOrNumber ref: String) throws -> Pull {
-        try locked {
-            let row = if let n = Pull.number(from: ref) {
-                try query("SELECT json FROM pulls WHERE number = ?", n).first
-            } else {
-                try query("SELECT json FROM pulls WHERE id = ?", ref.trimmingCharacters(in: .whitespaces)).first
-            }
-            guard let row else { throw StoreError.notFound(ref) }
-            return try decode(Pull.self, row)
+        try locked { try pullUnlocked(ref) }
+    }
+
+    private func pullUnlocked(_ ref: String) throws -> Pull {
+        let row = if let n = Pull.number(from: ref) {
+            try query("SELECT json FROM pulls WHERE number = ?", n).first
+        } else {
+            try query("SELECT json FROM pulls WHERE id = ?", ref.trimmingCharacters(in: .whitespaces)).first
         }
+        guard let row else { throw StoreError.notFound(ref) }
+        return try decode(Pull.self, row)
     }
 
     public func deletePull(_ ref: String) throws {
         let p = try pull(idOrNumber: ref)
         try transaction { try run("DELETE FROM pulls WHERE id = ?", p.id) }
         Self.removeScreenshot(atPath: p.screenshot, owner: p.id)
+    }
+
+    // MARK: Pull sets
+
+    /// Every set, by name, each with its pulls newest first.
+    public func pullSets() throws -> [PullSet] { PullSet.group(try pulls()) }
+
+    /// Takes "brutal" or "@brutal". A set with no pulls doesn't exist.
+    public func pullSet(_ name: String) throws -> PullSet {
+        guard let n = PullSet.name(from: name) else { throw StoreError.invalid("a set name starts with a letter and has only letters, digits and hyphens, at most 32") }
+        guard let set = try pullSets().first(where: { $0.name == n }) else { throw StoreError.notFound("@" + n) }
+        return set
+    }
+
+    /// Puts a pull in a set, making the set if it is new. Adding it twice changes nothing.
+    @discardableResult
+    public func addPull(_ ref: String, toSet name: String) throws -> Pull {
+        guard let n = PullSet.name(from: name) else { throw StoreError.invalid("a set name starts with a letter and has only letters, digits and hyphens, at most 32") }
+        return try updatePull(ref) { p in
+            var sets = p.sets ?? []
+            guard !sets.contains(n) else { return }
+            guard sets.count < PullSet.maxSetsPerPull else { throw StoreError.invalid("a pull can be in at most \(PullSet.maxSetsPerPull) sets") }
+            sets.append(n)
+            p.sets = sets
+        }
+    }
+
+    @discardableResult
+    public func removePull(_ ref: String, fromSet name: String) throws -> Pull {
+        let n = PullSet.name(from: name)
+        return try updatePull(ref) { p in p.sets = PullSet.names((p.sets ?? []).filter { $0 != n }) }
+    }
+
+    /// Takes every pull out of the set. The pulls themselves stay. Returns how many pulls it held.
+    @discardableResult
+    public func deletePullSet(_ name: String) throws -> Int {
+        guard let n = PullSet.name(from: name) else { throw StoreError.invalid("a set name starts with a letter and has only letters, digits and hyphens, at most 32") }
+        // One transaction, so another client deleting a member mid-way can't leave the set half removed.
+        return try transaction {
+            var members = 0
+            for row in try query("SELECT json FROM pulls") {
+                var p = try decode(Pull.self, row)
+                guard (p.sets ?? []).contains(n) else { continue }
+                p.sets = PullSet.names((p.sets ?? []).filter { $0 != n })
+                try run("UPDATE pulls SET json = ? WHERE id = ?", encode(p), p.id)
+                members += 1
+            }
+            guard members > 0 else { throw StoreError.notFound("@" + n) }
+            return members
+        }
+    }
+
+    private func updatePull(_ ref: String, _ change: (inout Pull) throws -> Void) throws -> Pull {
+        try transaction {
+            var p = try pullUnlocked(ref)
+            try change(&p)
+            try run("UPDATE pulls SET json = ? WHERE id = ?", encode(p), p.id)
+            return p
+        }
     }
 
     // MARK: Events

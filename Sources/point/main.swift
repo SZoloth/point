@@ -16,6 +16,10 @@ point: pin feedback to any element on your Mac and hand it to a coding agent.
   point pull --at X,Y [--intent TEXT] [--no-screenshot]
                                      Save the element at a screen point as a reference (a Pull)
   point pulls [--json]               List saved pulls as Markdown
+  point sets [--json]                List the named sets of pulls (@name)
+  point set NAME [--add PULL]... [--remove PULL]... [--delete] [--json]
+                                     Show a set as Markdown, change what's in it, or delete it
+                                     (pulls stay). --intent "@name …" on pull files it too.
   point pending [--json] [--detail compact|standard|forensic]
   point render [--detail …]          Render annotation JSON from stdin as Markdown
   point resolve ID [--summary TEXT]
@@ -125,7 +129,10 @@ do {
         else if anns.isEmpty { print("No pending notes.") }
         else { print(Markdown.render(anns, detail: option("--detail").flatMap(Markdown.Detail.init) ?? .standard, pulls: (try? client.get("pulls", as: [Pull].self)) ?? [])) }
     case "pull":
-        let draft = try Puller.element(at: point(), intent: option("--intent"), screenshot: !flag("--no-screenshot"))
+        var draft = try Puller.element(at: point(), intent: nil, screenshot: !flag("--no-screenshot"))
+        let typed = PullSet.splitIntent(option("--intent") ?? "")
+        draft.intent = typed.intent
+        draft.sets = PullSet.names(typed.sets)
         let saved = try JSON.decoder.decode(Pull.self, from: client.request("POST", "pulls", body: draft))
         if flag("--json") { printJSON(saved) } else { print(Markdown.renderPulls([saved]), terminator: "") }
     case "pulls":
@@ -133,6 +140,41 @@ do {
         if flag("--json") { printJSON(pulls) }
         else if pulls.isEmpty { print("No pulls.") }
         else { print(Markdown.renderPulls(pulls), terminator: "") }
+    case "sets":
+        let sets = try client.get("pull-sets", as: [PullSet].self)
+        if flag("--json") { printJSON(sets) }
+        else if sets.isEmpty { print("No sets. Type @name on a pull's card, or: point set NAME --add PULL") }
+        else { print(Markdown.renderSetList(sets), terminator: "") }
+    case "set":
+        let cmd: SetCommand
+        do { cmd = try SetCommand.parse(Array(args.dropFirst())) } catch { fail("\(error)") }
+        let name = cmd.name
+        if cmd.delete {
+            do { _ = try client.request("DELETE", "pull-sets/\(name)") }
+            catch let e as PointClient.HTTPError where e.status == 404 { fail("No set @\(name).") }
+            print("Deleted @\(name). Its pulls are still saved.")
+            break
+        }
+        let key = { (ref: String) in Pull.number(from: ref).map(String.init) ?? ref }
+        for ref in cmd.adds + cmd.removes {
+            do { _ = try client.request("GET", "pulls/\(key(ref))") }
+            catch let e as PointClient.HTTPError where e.status == 404 { fail("No pull \(ref). Nothing was changed.") }
+        }
+        for ref in cmd.adds {
+            // The server wants a JSON body on every PUT; this one carries nothing.
+            _ = try client.request("PUT", "pull-sets/\(name)/pulls/\(key(ref))", body: [String: String]())
+        }
+        for ref in cmd.removes {
+            _ = try client.request("DELETE", "pull-sets/\(name)/pulls/\(key(ref))")
+        }
+        let changed = !cmd.adds.isEmpty || !cmd.removes.isEmpty
+        let set: PullSet
+        do { set = try client.get("pull-sets/\(name)", as: PullSet.self) }
+        catch let e as PointClient.HTTPError where e.status == 404 {
+            print(changed ? "@\(name) is empty now, so it no longer exists." : "No set @\(name).")
+            break
+        }
+        if cmd.json { printJSON(set) } else { print(Markdown.renderSet(set), terminator: "") }
     case "render":
         let data = FileHandle.standardInput.readDataToEndOfFile()
         let anns = try (try? JSON.decoder.decode([Annotation].self, from: data)) ?? [JSON.decoder.decode(Annotation.self, from: data)]

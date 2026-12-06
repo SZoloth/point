@@ -1,4 +1,5 @@
 import AppKit
+import PointCore
 import SwiftUI
 
 /// Sizes shared by the card, the dock and the flights between them, so a flight lands exactly on the picture it becomes.
@@ -45,6 +46,9 @@ struct PullPicture: View {
 struct PullEditor: View {
     let image: NSImage?
     let imageSize: CGSize
+    /// Sets that already exist, offered under the field so the same name is reused rather than misspelled.
+    var sets: [String] = []
+    /// Gets the raw line, "@name" words included; the app splits it into the intent and the sets.
     var onSave: (String?) -> Void
     var onDiscard: () -> Void
 
@@ -55,7 +59,7 @@ struct PullEditor: View {
         Surface(padding: PullLayout.cardPadding) {
             VStack(alignment: .leading, spacing: 10) {
                 PullPicture(image: image, size: imageSize)
-                TextField("What do you like about it?", text: $text)
+                TextField("What do you like? @name files it in a set", text: $text)
                     .textFieldStyle(.plain)
                     .font(Theme.body)
                     .focused($focused)
@@ -65,6 +69,9 @@ struct PullEditor: View {
                         onDiscard()
                         return .handled
                     }
+                if !sets.isEmpty {
+                    SetChips(sets: sets, typed: Set(PullSet.mentions(in: text))) { name in toggle(name) }
+                }
                 HStack(spacing: 12) {
                     KeyHint(key: "return", label: "Save")
                     KeyHint(key: "esc", label: "Discard")
@@ -78,6 +85,45 @@ struct PullEditor: View {
     private func save() {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         onSave(t.isEmpty ? nil : t)
+    }
+
+    /// A chip adds "@name" to the line, or takes it out if it is already there.
+    private func toggle(_ name: String) {
+        if PullSet.mentions(in: text).contains(name) {
+            text = PullSet.removing(name, from: text)
+        } else {
+            text = (text.trimmingCharacters(in: .whitespaces) + " @" + name).trimmingCharacters(in: .whitespaces)
+        }
+        focused = true
+    }
+}
+
+/// The sets that exist, as small buttons. A set named in the line shows as chosen.
+private struct SetChips: View {
+    let sets: [String]
+    let typed: Set<String>
+    var onToggle: (String) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(sets.prefix(12), id: \.self) { name in
+                    let on = typed.contains(name)
+                    Button { onToggle(name) } label: {
+                        Text("@" + name)
+                            .font(Theme.caption.weight(.medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(.white.opacity(on ? 0.22 : 0.08), in: Capsule())
+                            .foregroundStyle(on ? .primary : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Set \(name)")
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+        }
+        .animation(Theme.quick, value: typed)
     }
 }
 
@@ -102,6 +148,7 @@ private struct KeyHint: View {
 /// drag it into an agent, or click to copy it again. It leaves on its own unless the pointer is on it.
 struct PullDock: View {
     let number: Int
+    var sets: [String] = []
     let image: NSImage?
     let imageSize: CGSize
     let markdown: String
@@ -117,7 +164,7 @@ struct PullDock: View {
                 PullPicture(image: image, size: imageSize, radius: 6)
                     .frame(width: PullLayout.dockImageMax.width, height: PullLayout.dockImageMax.height)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Pull \(number)").font(Theme.body.weight(.semibold))
+                    Text("Pull \(number)" + sets.map { " · @" + $0 }.joined()).font(Theme.body.weight(.semibold)).lineLimit(1)
                     Text(hovering ? "Drag into your agent" : "Copied")
                         .font(Theme.caption)
                         .foregroundStyle(.secondary)
@@ -145,7 +192,7 @@ struct PullDock: View {
             PullPicture(image: image, size: imageSize, radius: 6)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Pull \(number), copied")
+        .accessibilityLabel("Pull \(number)" + (sets.isEmpty ? "" : ", in " + sets.joined(separator: ", ")) + ", copied")
         .accessibilityHint("Drag into your agent, or press to copy again")
         .accessibilityAddTraits(.isButton)
     }
