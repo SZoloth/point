@@ -19,6 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pullDraft: Pull?
     private var pullImage: (NSImage?, CGSize) = (nil, .zero)
     private var pullDock: FloatingPanel?
+    private var dialModel: DialModel?
+    private var dialPanel: FloatingPanel?
+    /// Bumped by each ⌥⇧D, so an answer from an earlier start is dropped.
+    private var dialGeneration = 0
     private var dockGeneration = 0
     /// Bumped whenever pull mode ends or a new capture starts, so a result from an older capture is dropped.
     private var captureGeneration = 0
@@ -129,6 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             HotKey(keyCode: kVK_ANSI_P, modifiers: optShift) { [weak self] in
                 self?.togglePull()
+            },
+            HotKey(keyCode: kVK_ANSI_D, modifiers: optShift) { [weak self] in
+                self?.startDial()
             },
             HotKey(keyCode: kVK_ANSI_C, modifiers: optShift) { [weak self] in
                 guard let self else { return }
@@ -391,6 +398,149 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mode.exclusive = true
             if onboarding.practice == .idle { onboarding.practice = .pointing }
         }
+    }
+
+    // MARK: Dial
+
+    /// Sliders for the CSS numbers behind the web element under the pointer, in the front Chrome tab.
+    @objc func startDial() {
+        let point = Geometry.toTopLeft(NSEvent.mouseLocation)
+        guard let front = NSWorkspace.shared.frontmostApplication, let bid = front.bundleIdentifier,
+              ChromeBridge.browsers.contains(bid) else {
+            return showToast("Dial works on web pages you're building, in Chrome. Point at an element there and press ⌥⇧D.")
+        }
+        guard let url = Bundle.main.url(forResource: "dial", withExtension: "js"), let script = try? String(contentsOf: url, encoding: .utf8) else {
+            return showToast("Point's Dial script is missing from the app.")
+        }
+        closeDial(restore: true)
+        dialGeneration += 1
+        let generation = dialGeneration
+        ChromeBridge.start(bundleID: bid, appName: front.localizedName ?? "Chrome") { [weak self] started in
+            guard let self, generation == dialGeneration else { return }
+            let bridge: ChromeBridge
+            switch started {
+            case .failure(let error): return showToast("\(error)")
+            case .success(let b): bridge = b
+            }
+            bridge.run("(\(script))(\(ChromeBridge.literal(bridge.token)))") { [weak self] result in
+                guard let self, generation == dialGeneration else { return }
+                if case .failure(let error) = result { return showToast("\(error)") }
+                bridge.call("pickAtScreen", [String(Double(point.x)), String(Double(point.y))]) { [weak self] result in
+                    guard let self, generation == dialGeneration else { return }
+                    showDial(result, bridge: bridge, at: point)
+                }
+            }
+        }
+    }
+
+    private func decodePick(_ result: Result<String, ChromeBridge.Failure>) -> DialPick? {
+        switch result {
+        case .failure(let error):
+            showToast("\(error)")
+            return nil
+        case .success(let json):
+            if ChromeBridge.isGone(json) { closeDial(restore: false); showToast("The page reloaded, so Dial closed."); return nil }
+            guard let p = try? JSONDecoder().decode(DialPick.self, from: Data(json.utf8)) else { showToast("The page didn't answer Dial."); return nil }
+            if let error = p.error { showToast(error); return nil }
+            return p
+        }
+    }
+
+    private func showDial(_ result: Result<String, ChromeBridge.Failure>, bridge: ChromeBridge, at point: CGPoint) {
+        guard let pick = decodePick(result) else { return }
+        let model = DialModel()
+        model.bridge = bridge
+        model.load(pick)
+        model.onParent = { [weak self, weak model] in
+            bridge.call("pickParent") { [weak self, weak model] result in
+                guard let self, let model, self.dialModel === model, let p = self.decodePick(result) else { return }
+                model.load(p)
+            }
+        }
+        model.onSave = { [weak self, weak model] in
+            guard let self, let model, dialModel === model else { return }
+            model.drain { [weak self, weak model] ok in
+                guard let self, let model, dialModel === model else { return }
+                guard ok else {
+                    model.saving = false
+                    return showToast("The page didn't take the last change, so Dial didn't save. Move the slider again or press Esc.")
+                }
+                saveDial(model)
+            }
+        }
+        model.onClose = { [weak self] in self?.closeDial(restore: true) }
+        model.onGone = { [weak self, weak model] in
+            guard let self, let model, dialModel === model else { return }
+            closeDial(restore: false)
+            showToast("The page reloaded, so Dial closed.")
+        }
+        dialModel = model
+        let panel = FloatingPanel(content: DialPanel(model: model), size: CGSize(width: 320, height: 240))
+        panel.show(at: point)
+        dialPanel = panel
+    }
+
+    /// Writes every change to the file it came from. Point writes only for a page that is a local HTML file in a
+    /// project folder you approved, only to files in that folder, and only the edits it recorded from its own
+    /// sliders. Anything else goes to the clipboard as Markdown for your agent.
+    private func saveDial(_ model: DialModel) {
+        guard dialModel === model, let bridge = model.bridge else { return }
+        let changes = Array(model.edits.values)
+        guard !changes.isEmpty else { return closeDial(restore: false) }
+        bridge.address { [weak self] result in
+            guard let self, dialModel === model else { return }
+            guard case .success(let address) = result else {
+                model.saving = false
+                return showToast("Couldn't reach Dial's tab in Chrome.")
+            }
+            let scope = DialWriter.scope(document: address, approved: approveDialFolder(for: address))
+            let (written, skipped) = scope.map { folder in
+                DialWriter.write(changes, allowed: { $0.hasPrefix(folder + "/") })
+            } ?? ([], changes.map { ($0, "This page isn't a local file in a folder you let Dial write to.") })
+            bridge.call("forget") { _ in }
+            closeDial(restore: false)
+            let files = Set(written.map { URL(fileURLWithPath: $0).lastPathComponent }).sorted().joined(separator: ", ")
+            let saved = changes.count - skipped.count
+            if skipped.isEmpty {
+                showToast("Saved \(saved == 1 ? "1 change" : "\(saved) changes") to \(files).", symbol: "checkmark.circle.fill")
+            } else {
+                copyToPasteboard(DialWriter.markdown(skipped.map(\.0)))
+                let reason = skipped.first?.1 ?? ""
+                showToast((written.isEmpty ? "" : "Saved to \(files). ") + "Copied \(skipped.count == 1 ? "1 change" : "\(skipped.count) changes") Point couldn't write: \(reason)", seconds: 6)
+            }
+        }
+    }
+
+    /// The approved folders, after asking once whether Dial may write to the project holding this page. Asks only
+    /// for local HTML pages; the answer is the page's git repository, or its folder.
+    private func approveDialFolder(for address: String) -> [String] {
+        let approved = Prefs.dialFolders
+        guard let url = URL(string: address), url.isFileURL, ["html", "htm"].contains(url.pathExtension.lowercased()),
+              DialWriter.scope(document: address, approved: approved) == nil else { return approved }
+        let folder = DialWriter.projectFolder(of: url.standardizedFileURL.path)
+        let alert = NSAlert()
+        alert.messageText = "Let Dial write to files in \((folder as NSString).abbreviatingWithTildeInPath)?"
+        alert.informativeText = "When you press Save on a page from this folder, Dial changes the CSS numbers you dragged in its .css and .html files. It asks again for any other folder."
+        alert.addButton(withTitle: "Allow")
+        alert.addButton(withTitle: "Don't Allow")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return approved }
+        Prefs.dialFolders = approved + [folder]
+        return Prefs.dialFolders
+    }
+
+    /// Closes the sliders. With `restore`, the page goes back to how it was before dialing; if Point can't reach
+    /// the page to do that, it says so, so a preview is never left behind silently.
+    private func closeDial(restore: Bool) {
+        if restore, let bridge = dialModel?.bridge, dialModel?.edited ?? 0 > 0 {
+            bridge.call("reset") { [weak self] result in
+                if case .success(let json) = result, json.contains("\"ok\":true") || ChromeBridge.isGone(json) { return }
+                self?.showToast("Couldn't put the page back. Reload it to drop Dial's changes.", seconds: 5)
+            }
+        }
+        dialPanel?.dismiss()
+        dialPanel = nil
+        dialModel = nil
     }
 
     // MARK: Pull
@@ -840,6 +990,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let open = (try? store.open()) ?? []
         menu.addItem(item(mode.isActive ? "Stop pointing" : "Start pointing", #selector(toggleAnnotate), key: "a"))
         menu.addItem(item(pullMode.isActive ? "Stop pulling" : "Start pulling", #selector(togglePull), key: "p"))
+        menu.addItem(item("Dial the web element under the pointer", #selector(startDial), key: "d"))
         menu.addItem(item("Copy notes as Markdown (\(open.count))", #selector(copyOpenNotes), key: "c"))
         menu.addItem(copyDetailMenu())
         menu.addItem(webhookMenu(open: open.count))
@@ -867,7 +1018,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func item(_ title: String, _ action: Selector, key: String = "", target: AnyObject? = nil) -> NSMenuItem {
         let mi = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        if key == "a" || key == "c" || key == "p" { mi.keyEquivalentModifierMask = [.option, .shift] }
+        if key == "a" || key == "c" || key == "p" || key == "d" { mi.keyEquivalentModifierMask = [.option, .shift] }
         mi.target = target ?? self
         return mi
     }
@@ -977,6 +1128,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static var webhookAutoSend: Bool {
         get { UserDefaults.standard.bool(forKey: "webhookAutoSend") }
         set { UserDefaults.standard.set(newValue, forKey: "webhookAutoSend") }
+    }
+    /// Project folders Dial may write to, approved one at a time on first Save.
+    static var dialFolders: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "dialFolders") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "dialFolders") }
     }
     /// Agentation's "clear on copy/send": notes you hand off leave the screen.
     static var clearAfterSending: Bool {
