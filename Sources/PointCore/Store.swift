@@ -318,6 +318,13 @@ public final class Store: @unchecked Sendable {
         }
     }
 
+    /// The apps you have pointed at before, by bundle id. Read-only: Point guesses "your own work" from it.
+    public func pointedBundleIds() throws -> Set<String> {
+        try locked {
+            Set(try query("SELECT DISTINCT json_extract(json, '$.native.bundleId') FROM annotations WHERE json_extract(json, '$.native.bundleId') IS NOT NULL"))
+        }
+    }
+
     // MARK: Pulls
 
     /// Stores a pull under the next number. Numbers come from an AUTOINCREMENT counter, so a deleted pull's number is never handed out again.
