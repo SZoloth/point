@@ -110,6 +110,26 @@ public enum Inspector {
         return nil
     }
 
+    /// What the hover guess needs about the element under the pointer: the address of the web page it sits in,
+    /// and its app's process. It climbs only until it meets a web area, so a native app costs a few attribute reads.
+    /// The address is not sanitized: it is read for one decision and never stored or sent.
+    public static func hoverContext(of e: AXUIElement) -> (pageURL: String?, pid: pid_t?) {
+        var pid: pid_t = 0
+        AXUIElementGetPid(e, &pid)
+        var cursor = e
+        for _ in 0..<64 {
+            let role = string(cursor, kAXRoleAttribute)
+            if role == "AXWebArea" {
+                return ((value(cursor, kAXURLAttribute) as? URL)?.absoluteString, pid > 0 ? pid : nil)
+            }
+            // A page sits inside its window, so there is nothing to find above one.
+            if role == "AXWindow" { break }
+            guard let parent = element(cursor, kAXParentAttribute) else { break }
+            cursor = parent
+        }
+        return (nil, pid > 0 ? pid : nil)
+    }
+
     public static func frame(of e: AXUIElement) -> CGRect? {
         guard let posV = value(e, kAXPositionAttribute), let sizeV = value(e, kAXSizeAttribute),
               CFGetTypeID(posV) == AXValueGetTypeID(), CFGetTypeID(sizeV) == AXValueGetTypeID() else { return nil }

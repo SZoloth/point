@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 import PointCore
 
-/// The note editor: what you clicked, one text field, and Add. The element's details are a click away.
+/// The practice note editor in onboarding: what you clicked, one text field, and Add. The element's details are a click away.
+/// Real selections use `SelectionCard`.
 struct NoteEditor: View {
     let title: String
     let source: String?
@@ -37,7 +38,7 @@ struct NoteEditor: View {
     var body: some View {
         Surface {
             VStack(alignment: .leading, spacing: 8) {
-                header
+                ElementHeader(title: title, source: source, showDetails: $showDetails)
                 if showDetails {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(details, id: \.self) { Text($0).lineLimit(2).truncationMode(.middle) }
@@ -75,26 +76,6 @@ struct NoteEditor: View {
         .animation(Theme.quick, value: showDetails)
         .animation(Theme.quick, value: thumbnail != nil)
         .onAppear { focused = true }
-    }
-
-    private var header: some View {
-        Button { showDetails.toggle() } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8, weight: .bold))
-                    .rotationEffect(.degrees(showDetails ? 90 : 0))
-                Text(title).lineLimit(1)
-                Spacer(minLength: 6)
-                if let source {
-                    Text(source).font(Theme.mono).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head).layoutPriority(1)
-                }
-            }
-            .font(Theme.caption)
-            .foregroundStyle(.secondary)
-            .contentShape(.rect)
-        }
-        .buttonStyle(PressableStyle(pressedScale: 0.98))
-        .help(showDetails ? "Hide element details" : "Show element details")
     }
 
     /// The attached picture with a way to take it off, in case it caught something that isn't part of the note.

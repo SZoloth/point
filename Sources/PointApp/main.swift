@@ -5,6 +5,35 @@ import PointCapture
 import PointCore
 import PointServer
 
+/// What one selection captured, before you choose what to save. A capture that failed is nil, and its choice is off.
+struct SelectionDraft {
+    var note: Annotation?
+    var pull: Pull?
+    /// Where the card opens, and where the marker goes.
+    var anchor: CGPoint
+    var markerPoint: CGPoint
+    var image: NSImage?
+    var imageSize: CGSize = .zero
+
+    var id: String { note?.id ?? pull?.id ?? "selection" }
+}
+
+/// The two captures of one selection, filled in as each finishes on its own thread.
+@MainActor
+final class SelectionCapture {
+    var note: Result<Annotation, Error>?
+    var pull: Result<Pull, Error>?
+    /// Set once the card opened, or the capture was given up on, so a late result is thrown away.
+    var done = false
+    var isComplete: Bool { note != nil && pull != nil }
+
+    /// Deletes the pictures of whatever came back, for a capture nobody is waiting for.
+    func discard() {
+        if case .success(let a)? = note { Store.removeScreenshot(of: a) }
+        if case .success(let p)? = pull { Store.removeScreenshot(atPath: p.screenshot, owner: p.id) }
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
@@ -13,21 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var serverError: String?
     private var serverAdvice = "Quit whatever else is using it, then reopen Point."
     private let mode = AnnotateMode()
-    private let pullMode = AnnotateMode(pulling: true)
-    private var pullEditor: FloatingPanel?
-    /// The pull waiting for its one-line intent. Saving clears it, so Return, Esc and leaving pull mode can't save it twice.
-    private var pullDraft: Pull?
-    private var pullImage: (NSImage?, CGSize) = (nil, .zero)
     private var pullDock: FloatingPanel?
     private var dialModel: DialModel?
     private var dialPanel: FloatingPanel?
     /// Bumped by each ⌥⇧D, so an answer from an earlier start is dropped.
     private var dialGeneration = 0
     private var dockGeneration = 0
-    /// Bumped whenever pull mode ends or a new capture starts, so a result from an older capture is dropped.
+    /// Bumped by each pick and whenever selecting stops, so a result from an older capture is dropped.
     private var captureGeneration = 0
-    /// The same for notes: bumped by each pick and when pointing stops.
-    private var noteGeneration = 0
     private static let captureBudget: TimeInterval = 1.5
     private var board: PinBoard!
     private var editor: FloatingPanel?
@@ -36,8 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The draft the open editor belongs to. Save and Cancel do nothing once it has moved on,
     /// so a key press reaching the editor while it fades out can't act twice.
     private var editorDraft: String?
-    /// The open draft, while its picture is still attached and unsaved. Once the note saves, the picture belongs to it.
-    private var draftShot: Annotation?
+    /// What the open card was made from. Save and Discard clear it, so Return, Esc and leaving the mode can't act twice.
+    /// Whatever is not saved loses its picture.
+    private var draft: SelectionDraft?
     private var hotKeys: [HotKey] = []
     private var timer: Timer?
     private var toast: FloatingPanel?
@@ -72,32 +95,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
 
-        mode.onPick = { [weak self] p in self?.pick(at: p) }
-        mode.onRegion = { [weak self] r in self?.pick(at: CGPoint(x: r.minX, y: r.minY), region: r) }
+        mode.onPick = { [weak self] p, choice in self?.pick(at: p, choice: choice) }
+        mode.onRegion = { [weak self] r, choice in self?.pick(at: CGPoint(x: r.minX, y: r.minY), region: r, choice: choice) }
         mode.override = { [weak self] p in
             guard let rect = self?.practiceRect(), rect.insetBy(dx: -3, dy: -3).contains(p) else { return nil }
-            return Target(frame: rect, name: "\(OnboardingModel.practiceTitle) · \(OnboardingModel.practiceSource)")
+            return Target(frame: rect, name: "\(OnboardingModel.practiceTitle) · \(OnboardingModel.practiceSource)", flippable: false)
         }
-        pullMode.onPick = { [weak self] p in
-            self?.pull(near: p) { try Puller.element(at: p, deadline: $0) }
-        }
-        pullMode.onRegion = { [weak self] r in
-            self?.pull(near: CGPoint(x: r.maxX, y: r.maxY)) { Puller.region(r, deadline: $0) }
-        }
-        pullMode.onExit = { [weak self] in
-            // A capture still running belongs to nobody now.
-            self?.captureGeneration += 1
-            // Leaving with a card still open throws that pull away, as Esc does.
-            self?.discardPull()
-            self?.board.refresh()
-        }
+        mode.pointedBundles = { [weak self] in (try? self?.store.pointedBundleIds()) ?? [] }
         PinState.shared.onPinHover = { [weak self] in self?.mode.clearHover() }
         mode.onExit = { [weak self] in
             guard let self else { return }
             // A capture still running belongs to nobody now.
-            noteGeneration += 1
-            discardDraftShot()
+            captureGeneration += 1
+            // Leaving with a card still open throws the selection away, as Esc does.
+            discardDraft()
             closeEditor()
+            board.revealThread()
             toolbar.hide()
             board.showAll = false
             board.refresh()
@@ -381,15 +394,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Annotate
 
-    @objc func toggleAnnotate() {
-        if mode.isActive { mode.exit(); return }
-        if pullMode.isActive { pullMode.exit() }
+    @objc func toggleAnnotate() { toggleSelecting(forced: nil) }
+
+    /// ⌥⇧A guesses Point or Pull for what you hover. ⌥⇧P is the same selection that starts with Pull.
+    /// Pressed while selecting, each key either stops or, if the other one started it, switches over.
+    private func toggleSelecting(forced: SelectionChoice?) {
+        if mode.isActive {
+            if mode.exclusive || mode.forced == forced {
+                mode.exit()
+                return
+            }
+            // The other key: switch in place, or from a capture or card in progress, drop it and start over.
+            guard mode.isSuspended else {
+                mode.forced = forced
+                return
+            }
+            mode.exit()
+        }
         guard Inspector.isTrusted else {
             showWelcome()
             return
         }
         hideWelcome()
         board.showAll = true
+        mode.forced = forced
         mode.enter()
         toolbar.show()
         // During the practice step the onboarding window becomes just another window to point at.
@@ -545,122 +573,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Pull
 
-    @objc func togglePull() {
-        if pullMode.isActive { pullMode.exit(); return }
-        guard Inspector.isTrusted else {
-            showWelcome()
-            return
-        }
-        if mode.isActive { mode.exit() }
-        hideWelcome()
-        pullMode.enter()
-    }
-
-    /// Captures with the overlay and pins out of the picture, then asks for the one-line intent.
-    /// The accessibility walk and the screenshot run off the main thread and give up after `captureBudget`,
-    /// keeping what they have; a result that arrives after Esc or a mode switch is discarded.
-    private func pull(near point: CGPoint, capture: @escaping @Sendable (Date) throws -> Pull) {
-        pullMode.suspend()
-        board.hideAll()
-        captureGeneration += 1
-        let generation = captureGeneration
-        // Let the window server drop the overlay before the screenshot.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
-            guard pullMode.isActive, generation == captureGeneration else {
-                board.refresh()
-                return
-            }
-            let deadline = Date().addingTimeInterval(Self.captureBudget)
-            DispatchQueue.global(qos: .userInitiated).async {
-                let result = Result { try capture(deadline) }
-                Task { @MainActor [self] in
-                    guard generation == captureGeneration, pullMode.isActive else {
-                        if case .success(let late) = result { Store.removeScreenshot(atPath: late.screenshot, owner: late.id) }
-                        return
-                    }
-                    switch result {
-                    case .success(let draft): showPullEditor(draft, near: point)
-                    case .failure(let error): failPull(error)
-                    }
-                }
-            }
-            // The walk checks its own deadline; this only fires if a call into a hung app never returns.
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.captureBudget + 1) { [self] in
-                guard generation == captureGeneration, pullMode.isActive, pullDraft == nil else { return }
-                failPull(NSError(domain: "Point", code: 1, userInfo: [NSLocalizedDescriptionKey: "That app took too long to answer."]))
-            }
-        }
-    }
-
-    private func failPull(_ error: Error) {
-        captureGeneration += 1
-        log("pull failed: \(error)")
-        showToast("\(error)")
-        board.refresh()
-        pullMode.resume()
-    }
-
-    private func showPullEditor(_ draft: Pull, near point: CGPoint) {
-        board.refresh()
-        pullDraft = draft
-        let image = draft.screenshot.flatMap(NSImage.init(contentsOfFile:))
-        let shape = CGSize(width: draft.screenFrame.width, height: draft.screenFrame.height)
-        let imageSize = PullLayout.fit(shape, in: PullLayout.cardImageMax)
-        let view = PullEditor(image: image, imageSize: imageSize, sets: ((try? store.pullSets()) ?? []).map(\.name),
-                              onSave: { [weak self] intent in self?.savePull(intent: intent) },
-                              onDiscard: { [weak self] in self?.discardPull() })
-        let panel = FloatingPanel(content: view, size: CGSize(width: PullLayout.cardWidth, height: 320))
-        pullEditor = panel
-        pullImage = (image, imageSize)
-        let frame = panel.frame(at: point)
-        let selection = Geometry.toAppKit(CGRect(x: draft.screenFrame.x, y: draft.screenFrame.y, width: draft.screenFrame.width, height: draft.screenFrame.height))
-        // What you grabbed lifts off the screen and lands in the card.
-        PullFlight.fly(image, from: selection, to: cardImageRect(in: frame, size: imageSize), radius: (0, Theme.innerRadius)) { [weak self, weak panel] in
-            guard let self, let panel, pullEditor === panel else { return }
-            panel.place(frame)
-            panel.present(from: .topLeading)
-            panel.makeKey()
-        }
-    }
+    @objc func togglePull() { toggleSelecting(forced: .pull) }
 
     private func cardImageRect(in frame: CGRect, size: CGSize) -> CGRect {
         CGRect(x: frame.minX + PullLayout.cardPadding, y: frame.maxY - PullLayout.cardPadding - size.height, width: size.width, height: size.height)
-    }
-
-    /// Saves the pull, puts it on the clipboard, and sends its picture from the card into the corner.
-    private func savePull(intent: String?) {
-        guard var draft = pullDraft, let card = pullEditor else { return }
-        pullDraft = nil
-        pullEditor = nil
-        let typed = PullSet.splitIntent(intent ?? "")
-        draft.intent = typed.intent
-        draft.sets = PullSet.names(typed.sets)
-        let saved: Pull
-        do {
-            saved = try store.addPull(draft)
-        } catch {
-            card.dismiss()
-            Store.removeScreenshot(atPath: draft.screenshot, owner: draft.id)
-            showToast("Couldn't save the pull: \(error)")
-            if pullMode.isActive { pullMode.exit() }
-            return
-        }
-        let markdown = Markdown.renderPulls([saved])
-        copyToPasteboard(markdown)
-        let (image, cardSize) = pullImage
-        let from = cardImageRect(in: card.frame, size: cardSize)
-        card.dismiss()
-        if pullMode.isActive { pullMode.exit() }
-        dockPull(saved, image: image, markdown: markdown, from: from)
-    }
-
-    private func discardPull() {
-        guard let draft = pullDraft else { return }
-        pullDraft = nil
-        pullEditor?.dismiss()
-        pullEditor = nil
-        Store.removeScreenshot(atPath: draft.screenshot, owner: draft.id)
-        if pullMode.isActive { pullMode.exit() }
     }
 
     /// The saved pull waits in the bottom-right corner, where a fresh screenshot would, until it times out.
@@ -701,8 +617,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Captures what was clicked, or with `region` everything a drag selected, and opens the note editor.
-    private func pick(at point: CGPoint, region: CGRect? = nil) {
+    /// Captures what was clicked, or with `region` everything a drag selected, both as a note and as a pull,
+    /// then opens the card with the choice Point guessed. The accessibility walk and the screenshots run off the
+    /// main thread and give up after `captureBudget`, keeping what they have; a result that arrives after Esc or a
+    /// mode switch is discarded.
+    private func pick(at point: CGPoint, region: CGRect? = nil, choice: SelectionChoice) {
         if let rect = practiceRect(), rect.insetBy(dx: -3, dy: -3).contains(point) {
             practicePick(at: point)
             return
@@ -716,37 +635,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         board.hideAll()
         toolbar.conceal()
         board.concealThread()
+        // A capture still running, or a card still open, belongs to nobody now.
+        captureGeneration += 1
+        let generation = captureGeneration
         // Let the window server drop the overlay before the screenshot.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [self] in
-            // Pointing may have been stopped (Esc, the toolbar) while the overlay was down.
-            guard mode.isActive else {
-                board.revealThread()
-                return
-            }
-            noteGeneration += 1
-            let generation = noteGeneration
+            // Selecting may have been stopped (Esc, the toolbar) while the overlay was down.
+            guard mode.isActive, generation == captureGeneration else { return }
             let budget = Date().addingTimeInterval(Self.captureBudget)
-            // Off the main thread, so a slow app can't freeze Point; Esc still works while it runs.
+            let capture = SelectionCapture()
+            let settle: @MainActor (Bool) -> Void = { [self] timedOut in
+                finishCapture(capture, generation: generation, at: point, region: region, choice: choice, timedOut: timedOut)
+            }
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = Result { try region.map { try Pinner.annotation(in: $0, comment: "", deadline: budget) } ?? Pinner.annotation(at: point, comment: "") }
-                Task { @MainActor [self] in
-                    guard generation == noteGeneration, mode.isActive else {
+                Task { @MainActor in
+                    guard !capture.done else {
                         if case .success(let late) = result { Store.removeScreenshot(of: late) }
                         return
                     }
-                    switch result {
-                    case .failure(let error):
-                        log("pick failed: \(error)")
-                        showToast("\(error)")
-                        toolbar.reveal()
-                        board.revealThread()
-                        mode.resume()
-                    case .success(let draft):
-                        showNoteEditor(draft, at: region == nil ? point : Self.pinPoint(of: draft) ?? point)
-                    }
+                    capture.note = result
+                    settle(false)
                 }
             }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result { try region.map { Puller.region($0, deadline: budget) } ?? Puller.element(at: point, deadline: budget) }
+                Task { @MainActor in
+                    guard !capture.done else {
+                        if case .success(let late) = result { Store.removeScreenshot(atPath: late.screenshot, owner: late.id) }
+                        return
+                    }
+                    capture.pull = result
+                    settle(false)
+                }
+            }
+            // Each walk checks its own deadline; this only fires if a call into a hung app never returns.
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.captureBudget + 1) {
+                settle(true)
+            }
         }
+    }
+
+    /// Opens the card once both captures are in, or once the timeout fires with whatever came back.
+    private func finishCapture(_ capture: SelectionCapture, generation: Int, at point: CGPoint, region: CGRect?, choice: SelectionChoice, timedOut: Bool) {
+        guard !capture.done, capture.isComplete || timedOut else { return }
+        capture.done = true
+        guard generation == captureGeneration, mode.isActive else {
+            capture.discard()
+            return
+        }
+        let timeout = NSError(domain: "Point", code: 1, userInfo: [NSLocalizedDescriptionKey: "That app took too long to answer."])
+        let noteResult = capture.note ?? .failure(timeout)
+        let pullResult = capture.pull ?? .failure(timeout)
+        let note = try? noteResult.get()
+        let pull = try? pullResult.get()
+        guard note != nil || pull != nil else {
+            // Both failed: the note's error says what to do (grant access, point at something else).
+            let error: Error = if case .failure(let e) = noteResult { e } else { timeout }
+            log("pick failed: \(error)")
+            showToast("\(error)")
+            toolbar.reveal()
+            board.revealThread()
+            board.refresh()
+            mode.resume()
+            return
+        }
+        // A choice whose capture failed falls back to the one that worked.
+        let opening: SelectionChoice = note == nil ? .pull : pull == nil ? .point : choice
+        showSelectionCard(SelectionDraft(note: note, pull: pull, anchor: region.map { CGPoint(x: $0.maxX, y: $0.maxY) } ?? point,
+                                         markerPoint: region == nil ? point : note.flatMap(Self.pinPoint(of:)) ?? point), opening: opening)
     }
 
     /// Where a note's pin sits on screen: AFS keeps x as % of the window's width and y as points from its top.
@@ -755,56 +712,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return CGPoint(x: win.x + a.x / 100 * win.width, y: win.y + a.y)
     }
 
-    private func showNoteEditor(_ draft: Annotation, at point: CGPoint) {
-        let n = draft.native
-        let name = n?.label ?? n?.title ?? n?.identifier
-        let role = n?.role.replacingOccurrences(of: "AX", with: "") ?? draft.element
-        let title = draft.isMultiSelect == true ? "\(draft.element) in \(name.map { "\(role) “\($0)”" } ?? role)" : name.map { "\(role) “\($0)”" } ?? role
-        let details = [
-            [n?.appName, n?.windowTitle].compactMap { $0 }.joined(separator: " · "),
-            draft.sourceFile,
-            draft.elementPath,
-            draft.native?.screenshot == nil ? "No screenshot: Screen Recording is off for Point" : nil,
-        ].compactMap { $0 }.filter { !$0.isEmpty }
-        let view = NoteEditor(
+    private func showSelectionCard(_ selection: SelectionDraft, opening: SelectionChoice) {
+        var d = selection
+        let note = d.note
+        let n = note?.native
+        let title: String
+        var details: [String]
+        if let note {
+            let name = n?.label ?? n?.title ?? n?.identifier
+            let role = n?.role.replacingOccurrences(of: "AX", with: "") ?? note.element
+            title = note.isMultiSelect == true ? "\(note.element) in \(name.map { "\(role) “\($0)”" } ?? role)" : name.map { "\(role) “\($0)”" } ?? role
+            details = [
+                [n?.appName, n?.windowTitle].compactMap { $0 }.joined(separator: " · "),
+                note.sourceFile,
+                note.elementPath,
+            ].compactMap { $0 }.filter { !$0.isEmpty }
+        } else {
+            title = d.pull?.label ?? "Selection"
+            details = [[d.pull?.appName, d.pull?.windowTitle].compactMap { $0 }.joined(separator: " · ")].filter { !$0.isEmpty }
+        }
+        let shot = d.pull?.screenshot ?? n?.screenshot
+        if shot == nil { details.append("No screenshot: Screen Recording is off for Point") }
+        let image = shot.flatMap(NSImage.init(contentsOfFile:))
+        let frame = (d.pull?.screenFrame ?? n?.screenFrame).map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+            ?? CGRect(origin: d.anchor, size: .zero)
+        d.image = image
+        d.imageSize = PullLayout.fit(frame.size, in: PullLayout.cardImageMax)
+        let id = d.id
+        let view = SelectionCard(
             title: title,
-            source: draft.sourceFile.map { URL(fileURLWithPath: $0).lastPathComponent },
+            source: note?.sourceFile.map { URL(fileURLWithPath: $0).lastPathComponent },
             details: details,
-            screenshot: draft.native?.screenshot,
-            onSave: { [weak self] text in
-                guard let self, editorDraft == draft.id else { return }
-                var a = draft
-                a.comment = text
-                if draftShot == nil { a.native?.screenshot = nil }
-                save(a)
-            },
-            onCancel: { [weak self] in
-                guard let self, editorDraft == draft.id else { return }
-                discardDraftShot()
-                closeEditor()
-                mode.resume()
-                board.refresh()
-            },
-            onRemoveScreenshot: { [weak self] in
-                guard let self, editorDraft == draft.id else { return }
-                discardDraftShot()
-            })
+            image: image,
+            imageSize: d.imageSize,
+            sets: ((try? store.pullSets()) ?? []).map(\.name),
+            canPoint: d.note != nil,
+            canPull: d.pull != nil,
+            initial: opening,
+            onChoice: { [weak self] choice in self?.choiceChanged(id, to: choice) },
+            onSave: { [weak self] choice, text, line in self?.saveSelection(id, choice: choice, note: text, line: line) },
+            onDiscard: { [weak self] in self?.discardSelection(id) })
         toolbar.reveal()
         board.revealThread()
-        discardDraftShot()
+        board.refresh()
+        discardDraft()
         closeEditor()
-        draftShot = draft.native?.screenshot == nil ? nil : draft
+        draft = d
         markerNumber.value = ((try? store.open().count) ?? 0) + 1
-        showMarker(at: point, multi: draft.isMultiSelect == true)
-        let panel = FloatingPanel(content: view, size: CGSize(width: 300, height: 160))
-        panel.show(at: point)
+        if opening.savesNote { showMarker(at: d.markerPoint, multi: note?.isMultiSelect == true) }
+        let panel = FloatingPanel(content: view, size: CGSize(width: PullLayout.cardWidth, height: 320))
         editor = panel
-        editorDraft = draft.id
+        editorDraft = id
+        let cardFrame = panel.frame(at: d.anchor)
+        // What you selected lifts off the screen and lands in the card. Without a picture, the card grows from where you clicked.
+        let anchor: UnitPoint = image == nil ? FloatingPanel.anchor(of: NSPoint(x: d.anchor.x, y: Geometry.primaryHeight - d.anchor.y), in: cardFrame) : .topLeading
+        PullFlight.fly(image, from: Geometry.toAppKit(frame), to: cardImageRect(in: cardFrame, size: d.imageSize), radius: (0, Theme.innerRadius)) { [weak self, weak panel] in
+            guard let self, let panel, editor === panel else { return }
+            panel.place(cardFrame)
+            panel.present(from: anchor)
+            panel.makeKey()
+        }
+    }
+
+    /// The marker follows the segment: it is there while the choice saves a note.
+    private func choiceChanged(_ id: String, to choice: SelectionChoice) {
+        guard let d = draft, d.id == id else { return }
+        if choice.savesNote {
+            if marker == nil { showMarker(at: d.markerPoint, multi: d.note?.isMultiSelect == true) }
+        } else {
+            hideMarker()
+        }
     }
 
     /// Marks the spot you clicked while you write, so you can see which element the note is for.
     /// It shows the number the note will get, so the pin that replaces it reads as the same object.
     private func showMarker(at point: CGPoint, multi: Bool = false) {
+        marker?.close()
         let side = Theme.pinSize + PinPanel.margin * 2
         let p = NSPanel(contentRect: CGRect(x: point.x - side / 2, y: Geometry.primaryHeight - point.y - side / 2, width: side, height: side),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -817,11 +800,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         marker = p
     }
 
-    /// Deletes the open draft's picture, through the same checks that guard a saved note's. Used when the draft
-    /// is cancelled or abandoned (pointing stops), or the picture is taken off.
-    private func discardDraftShot() {
-        if let draft = draftShot { Store.removeScreenshot(of: draft) }
-        draftShot = nil
+    /// Takes the marker away when you switch to Pull, with a quick fade unless Reduce Motion is on.
+    private func hideMarker() {
+        guard let gone = marker else { return }
+        marker = nil
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            gone.close()
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Theme.exitDuration
+            gone.animator().alphaValue = 0
+        } completionHandler: {
+            MainActor.assumeIsolated { gone.close() }
+        }
+    }
+
+    /// Removes the pictures of whatever the open card was made from and forgets it. Used when the selection is
+    /// discarded or abandoned (selecting stops); a save clears `draft` first, so what it kept keeps its picture.
+    private func discardDraft() {
+        guard let d = draft else { return }
+        draft = nil
+        if let note = d.note { Store.removeScreenshot(of: note) }
+        if let pull = d.pull { Store.removeScreenshot(atPath: pull.screenshot, owner: pull.id) }
     }
 
     private func closeEditor() {
@@ -832,18 +833,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         marker = nil
     }
 
-    private func save(_ a: Annotation) {
-        do {
-            let session = try store.session(forURL: a.url ?? "app://unknown", pageKey: a.native?.pageKey)
-            try store.add(a, to: session.id)
-        } catch {
-            showToast("Couldn't save the note: \(error)")
-            return
+    private func discardSelection(_ id: String) {
+        guard editorDraft == id, draft?.id == id else { return }
+        discardDraft()
+        closeEditor()
+        mode.resume()
+        board.refresh()
+    }
+
+    /// Saves what the choice says: the note through the store, the pull through the store and onto the clipboard.
+    /// Whatever isn't saved loses its picture. The pull's picture then flies from the card into the corner.
+    private func saveSelection(_ id: String, choice: SelectionChoice, note text: String, line: String?) {
+        guard editorDraft == id, let d = draft, d.id == id, let card = editor else { return }
+        var failure: String?
+        var noteSaved = false
+        if choice.savesNote, var a = d.note {
+            a.comment = text
+            do {
+                let session = try store.session(forURL: a.url ?? "app://unknown", pageKey: a.native?.pageKey)
+                try store.add(a, to: session.id)
+                noteSaved = true
+            } catch {
+                // Nothing is saved yet: the card stays open so the text isn't lost.
+                return showToast("Couldn't save the note: \(error)")
+            }
         }
-        draftShot = nil
+        var savedPull: Pull?
+        if choice.savesPull, var p = d.pull {
+            let typed = PullSet.splitIntent(line ?? "")
+            p.intent = typed.intent
+            p.sets = PullSet.names(typed.sets)
+            do { savedPull = try store.addPull(p) } catch { failure = "Couldn't save the pull: \(error)" }
+        }
+        draft = nil
+        if !noteSaved, let a = d.note { Store.removeScreenshot(of: a) }
+        if savedPull == nil, let p = d.pull { Store.removeScreenshot(atPath: p.screenshot, owner: p.id) }
+        let from = cardImageRect(in: card.frame, size: d.imageSize)
         closeEditor()
         mode.resume()
         refresh()
+        if let failure { showToast(noteSaved ? "Saved the note. \(failure)" : failure) }
+        guard let saved = savedPull else { return }
+        let markdown = Markdown.renderPulls([saved])
+        copyToPasteboard(markdown)
+        dockPull(saved, image: d.image, markdown: markdown, from: from)
     }
 
     // MARK: Clipboard
@@ -990,8 +1023,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let open = (try? store.open()) ?? []
-        menu.addItem(item(mode.isActive ? "Stop pointing" : "Start pointing", #selector(toggleAnnotate), key: "a"))
-        menu.addItem(item(pullMode.isActive ? "Stop pulling" : "Start pulling", #selector(togglePull), key: "p"))
+        menu.addItem(item(mode.isActive && mode.forced != .pull ? "Stop pointing" : "Start pointing", #selector(toggleAnnotate), key: "a"))
+        menu.addItem(item(mode.isActive && mode.forced == .pull ? "Stop pulling" : "Start pulling", #selector(togglePull), key: "p"))
         menu.addItem(item("Dial the web element under the pointer", #selector(startDial), key: "d"))
         menu.addItem(item("Copy notes as Markdown (\(open.count))", #selector(copyOpenNotes), key: "c"))
         menu.addItem(copyDetailMenu())
@@ -1040,7 +1073,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let parent = NSMenuItem(title: "Pulls (\(pulls.count))", action: nil, keyEquivalent: "")
         let sub = NSMenu()
         if pulls.isEmpty {
-            let none = NSMenuItem(title: "None yet: Start pulling, then click or drag", action: nil, keyEquivalent: "")
+            let none = NSMenuItem(title: "None yet: press ⌥⇧A and click something outside your own app", action: nil, keyEquivalent: "")
             none.isEnabled = false
             sub.addItem(none)
         } else {
