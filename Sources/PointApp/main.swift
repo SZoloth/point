@@ -1,3 +1,4 @@
+@preconcurrency import ApplicationServices
 import AppKit
 import Carbon.HIToolbox
 import SwiftUI
@@ -95,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
 
-        mode.onPick = { [weak self] p, choice in self?.pick(at: p, choice: choice) }
+        mode.onPick = { [weak self] p, choice, element in self?.pick(at: p, choice: choice, element: element) }
         mode.onRegion = { [weak self] r, choice in self?.pick(at: CGPoint(x: r.minX, y: r.minY), region: r, choice: choice) }
         mode.override = { [weak self] p in
             guard let rect = self?.practiceRect(), rect.insetBy(dx: -3, dy: -3).contains(p) else { return nil }
@@ -621,7 +622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// then opens the card with the choice Point guessed. The accessibility walk and the screenshots run off the
     /// main thread and give up after `captureBudget`, keeping what they have; a result that arrives after Esc or a
     /// mode switch is discarded.
-    private func pick(at point: CGPoint, region: CGRect? = nil, choice: SelectionChoice) {
+    private func pick(at point: CGPoint, region: CGRect? = nil, choice: SelectionChoice, element: AXUIElement? = nil) {
         if let rect = practiceRect(), rect.insetBy(dx: -3, dy: -3).contains(point) {
             practicePick(at: point)
             return
@@ -644,11 +645,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard mode.isActive, generation == captureGeneration else { return }
             let budget = Date().addingTimeInterval(Self.captureBudget)
             let capture = SelectionCapture()
+            // One answer for both captures: an element its app has dropped since the click makes both hit-test instead.
+            let chosen = element.flatMap { Inspector.isValid($0) ? $0 : nil }
             let settle: @MainActor (Bool) -> Void = { [self] timedOut in
                 finishCapture(capture, generation: generation, at: point, region: region, choice: choice, timedOut: timedOut)
             }
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = Result { try region.map { try Pinner.annotation(in: $0, comment: "", deadline: budget) } ?? Pinner.annotation(at: point, comment: "") }
+                let result = Result { try region.map { try Pinner.annotation(in: $0, comment: "", deadline: budget) } ?? Self.pin(of: chosen, at: point) }
                 Task { @MainActor in
                     guard !capture.done else {
                         if case .success(let late) = result { Store.removeScreenshot(of: late) }
@@ -659,7 +662,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = Result { try region.map { Puller.region($0, deadline: budget) } ?? Puller.element(at: point, deadline: budget) }
+                let result = Result { try region.map { Puller.region($0, deadline: budget) } ?? Self.pull(of: chosen, at: point, deadline: budget) }
                 Task { @MainActor in
                     guard !capture.done else {
                         if case .success(let late) = result { Store.removeScreenshot(atPath: late.screenshot, owner: late.id) }
@@ -674,6 +677,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 settle(true)
             }
         }
+    }
+
+    /// The note for the element that was outlined, or for whatever is under `point` when none was.
+    private nonisolated static func pin(of element: AXUIElement?, at point: CGPoint) throws -> Annotation {
+        if let element { return try Pinner.annotation(of: element, at: point, comment: "") }
+        return try Pinner.annotation(at: point, comment: "")
+    }
+
+    /// The reference for the element that was outlined, or for whatever is under `point` when none was.
+    private nonisolated static func pull(of element: AXUIElement?, at point: CGPoint, deadline: Date) throws -> Pull {
+        if let element { return try Puller.element(element, at: point, deadline: deadline) }
+        return try Puller.element(at: point, deadline: deadline)
     }
 
     /// Opens the card once both captures are in, or once the timeout fires with whatever came back.
