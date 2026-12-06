@@ -26,7 +26,12 @@ public enum HitPath {
     public static func defaultIndex(_ chain: [HitNode]) -> Int {
         guard !chain.isEmpty else { return 0 }
         let reach = min(defaultReach, chain.count)
-        return chain.prefix(reach).firstIndex { !$0.isContainer || $0.hasName } ?? reach - 1
+        return chain.prefix(reach).firstIndex(where: isDefaultPick) ?? reach - 1
+    }
+
+    /// What ends the default pick's climb: not a container, or one with a name.
+    public static func isDefaultPick(_ node: HitNode) -> Bool {
+        !node.isContainer || node.hasName
     }
 
     /// ⌘: `candidates` are every node under the pointer, deepest first. The first with own text, or that is not a

@@ -62,32 +62,114 @@ public enum Inspector {
         return nil
     }
 
-    /// Hit-tests inside the app that owns the window under `point`, so Point's own overlay is never the answer.
-    public static func element(at point: CGPoint, excluding pid: pid_t = getpid()) -> AXUIElement? {
+    /// Most elements a hit chain holds, from the hit outward.
+    public static let chainLimit = 24
+
+    /// The raw accessibility hit under `point`, inside the app that owns the window there, so Point's own overlay
+    /// is never the answer. Nothing climbs or filters it.
+    public static func rawHit(at point: CGPoint, excluding pid: pid_t = getpid()) -> AXUIElement? {
         guard let owner = windowOwner(at: point, excluding: pid) else { return nil }
         let app = AXUIElementCreateApplication(owner)
         AXUIElementSetMessagingTimeout(app, 0.25)
         enableWebAccessibility(app)
         var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let hit else { return nil }
-        return meaningful(hit)
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        return hit
+    }
+
+    /// The raw hit under `point` and its parents up to, not including, the window: `elements[0]` is the hit.
+    /// `nodes` describe the same elements for `HitPath`. Empty when nothing is there.
+    public static func hitChain(at point: CGPoint, excluding pid: pid_t = getpid(), limit: Int = chainLimit) -> (elements: [AXUIElement], nodes: [HitNode]) {
+        guard let hit = rawHit(at: point, excluding: pid) else { return ([], []) }
+        return ancestry(of: hit, limit: limit)
+    }
+
+    /// `e` and its parents up to, not including, the window (or the app), at most `limit` of them.
+    /// When `e` is itself the window, the chain is just `e`. `ownText: false` skips the value reads that
+    /// `HitNode.hasOwnText` needs, for a caller that never looks at it. `stopAt` ends the climb at the first node it accepts.
+    public static func ancestry(of e: AXUIElement, limit: Int = chainLimit, ownText: Bool = true, stopAt: ((HitNode) -> Bool)? = nil) -> (elements: [AXUIElement], nodes: [HitNode]) {
+        var elements: [AXUIElement] = []
+        var reads: [NodeRead] = []
+        var current = e
+        var read = readNode(e)
+        while true {
+            elements.append(current)
+            reads.append(read)
+            if let stopAt, stopAt(hitNode(read, of: current, readText: false)) { break }
+            guard elements.count < limit, let parent = read.parent else { break }
+            let parentRead = readNode(parent)
+            if parentRead.role == "AXWindow" || parentRead.role == "AXApplication" { break }
+            current = parent
+            read = parentRead
+        }
+        // Nothing inside a secure element is asked for its value, so read from the outside in.
+        var nodes: [HitNode] = []
+        var insideSecure = false
+        for i in elements.indices.reversed() {
+            nodes.append(hitNode(reads[i], of: elements[i], readText: ownText && !insideSecure))
+            insideSecure = insideSecure || reads[i].isSecure
+        }
+        return (elements, nodes.reversed())
+    }
+
+    /// The element a person would call "the element" under `point`: the default pick of its hit chain.
+    /// The climb stops at the first node the pick accepts, and no values are read.
+    public static func element(at point: CGPoint, excluding pid: pid_t = getpid()) -> AXUIElement? {
+        guard let hit = rawHit(at: point, excluding: pid) else { return nil }
+        let chain = ancestry(of: hit, limit: HitPath.defaultReach, ownText: false, stopAt: HitPath.isDefaultPick)
+        return chain.elements[HitPath.defaultIndex(chain.nodes)]
+    }
+
+    /// Every element in `window` whose frame holds `point`, deepest first and, among elements at one depth,
+    /// the later sibling (the one drawn on top) first. It descends only into children that hold the point,
+    /// looks at no more than `limit` elements and stops at `deadline`, keeping what it found.
+    public static func pierceCandidates(at point: CGPoint, in window: AXUIElement, deadline: Date, limit: Int = 300) -> (elements: [AXUIElement], nodes: [HitNode]) {
+        struct Found { var element: AXUIElement; var node: HitNode; var depth: Int; var order: Int }
+        var found: [Found] = []
+        var looked = 0
+        func walk(_ parent: AXUIElement, depth: Int) {
+            guard looked < limit, Date() < deadline else { return }
+            AXUIElementSetMessagingTimeout(parent, Float(min(0.1, max(0.01, deadline.timeIntervalSinceNow))))
+            for child in (value(parent, kAXChildrenAttribute) as? [AXUIElement]) ?? [] {
+                guard looked < limit, Date() < deadline else { return }
+                looked += 1
+                AXUIElementSetMessagingTimeout(child, Float(min(0.1, max(0.01, deadline.timeIntervalSinceNow))))
+                let read = readNode(child)
+                guard read.frame.contains(point) else { continue }
+                found.append(Found(element: child, node: hitNode(read, of: child, readText: true), depth: depth, order: found.count))
+                // What a secure element holds is none of Point's business, so it is a leaf.
+                if !read.isSecure { walk(child, depth: depth + 1) }
+            }
+        }
+        walk(window, depth: 0)
+        found.sort { ($0.depth, $0.order) > ($1.depth, $1.order) }
+        return (found.map(\.element), found.map(\.node))
+    }
+
+    /// The window `e` is in, or `e` itself when it is one.
+    public static func window(of e: AXUIElement) -> AXUIElement? {
+        if string(e, kAXRoleAttribute) == "AXWindow" { return e }
+        if let w = element(e, kAXWindowAttribute) { return w }
+        var cursor = e
+        for _ in 0..<64 {
+            guard let parent = element(cursor, kAXParentAttribute) else { return nil }
+            if string(parent, kAXRoleAttribute) == "AXWindow" { return parent }
+            cursor = parent
+        }
+        return nil
+    }
+
+    /// False once the element's app has dropped it (a closed window, a view that went away). An app that is
+    /// merely slow to answer does not make its element invalid.
+    public static func isValid(_ e: AXUIElement) -> Bool {
+        AXUIElementSetMessagingTimeout(e, 0.25)
+        var v: AnyObject?
+        return AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &v) != .invalidUIElement
     }
 
     /// Chromium and Electron build their accessibility tree only when asked.
     public static func enableWebAccessibility(_ app: AXUIElement) {
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-    }
-
-    /// Climbs from a bare layout container to the nearest ancestor a person would call "the element".
-    static func meaningful(_ e: AXUIElement) -> AXUIElement {
-        var current = e
-        for _ in 0..<4 {
-            let role = string(current, kAXRoleAttribute) ?? ""
-            if !containerRoles.contains(role) || hasName(current) { return current }
-            guard let parent = element(current, kAXParentAttribute), string(parent, kAXRoleAttribute) != "AXWindow" else { return current }
-            current = parent
-        }
-        return current
     }
 
     /// A short human name for the hover chip: "Button “Save”".
@@ -131,8 +213,12 @@ public enum Inspector {
     }
 
     public static func frame(of e: AXUIElement) -> CGRect? {
-        guard let posV = value(e, kAXPositionAttribute), let sizeV = value(e, kAXSizeAttribute),
-              CFGetTypeID(posV) == AXValueGetTypeID(), CFGetTypeID(sizeV) == AXValueGetTypeID() else { return nil }
+        rect(position: value(e, kAXPositionAttribute), size: value(e, kAXSizeAttribute))
+    }
+
+    /// A frame from the raw position and size attribute values.
+    static func rect(position posV: AnyObject?, size sizeV: AnyObject?) -> CGRect? {
+        guard let posV, let sizeV, CFGetTypeID(posV) == AXValueGetTypeID(), CFGetTypeID(sizeV) == AXValueGetTypeID() else { return nil }
         var pos = CGPoint.zero, size = CGSize.zero
         guard AXValueGetValue(posV as! AXValue, .cgPoint, &pos), AXValueGetValue(sizeV as! AXValue, .cgSize, &size) else { return nil }
         let r = CGRect(origin: pos, size: size)
@@ -392,6 +478,67 @@ public enum Inspector {
             || string(e, kAXDescriptionAttribute) != nil || string(e, "AXDOMIdentifier") != nil
     }
 
+    /// What one batched attribute read says about an element.
+    struct NodeRead {
+        var role: String?
+        var parent: AXUIElement?
+        var frame: CGRect
+        var isContainer: Bool
+        var hasName: Bool
+        var isSecure: Bool
+    }
+
+    private static let nodeAttributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXRoleDescriptionAttribute, kAXParentAttribute,
+                                         kAXPositionAttribute, kAXSizeAttribute, kAXIdentifierAttribute, kAXTitleAttribute,
+                                         kAXDescriptionAttribute, "AXDOMIdentifier"]
+
+    /// Role, parent, frame and name flags in one call into the app, instead of one per attribute.
+    /// The value is not part of it: a secure field's is never read.
+    static func readNode(_ e: AXUIElement) -> NodeRead {
+        AXUIElementSetMessagingTimeout(e, 0.1)
+        let v = values(e, nodeAttributes)
+        func text(_ i: Int) -> String? {
+            guard let s = v[i] as? String else { return nil }
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
+        let role = text(0)
+        let parent = v[3].flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+        return NodeRead(
+            role: role,
+            parent: parent,
+            frame: rect(position: v[4], size: v[5]) ?? .zero,
+            isContainer: role.map(containerRoles.contains) ?? false,
+            hasName: (6...9).contains { text($0) != nil },
+            isSecure: isSecure(role: role, subrole: text(1), roleDescription: text(2)))
+    }
+
+    /// The `HitNode` for an element already read. Own text is asked for only where it can change a pick:
+    /// a container, or static text. Any other role is not a bare container, so ⌘ takes it whatever it says.
+    static func hitNode(_ read: NodeRead, of e: AXUIElement, readText: Bool) -> HitNode {
+        var ownText = false
+        if readText, !read.isSecure, read.isContainer || read.role == "AXStaticText" {
+            ownText = plainValue(e) != nil || (read.role == "AXStaticText" && read.hasName)
+        }
+        return HitNode(frame: read.frame, isContainer: read.isContainer, hasName: read.hasName, hasOwnText: ownText)
+    }
+
+    /// Several attributes in one call. An attribute the element lacks, or one that failed, comes back nil.
+    /// When the batch itself is refused (some apps do), each attribute is asked for on its own.
+    private static func values(_ e: AXUIElement, _ attributes: [String]) -> [AnyObject?] {
+        var out: CFArray?
+        let error = AXUIElementCopyMultipleAttributeValues(e, attributes as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &out)
+        guard error == .success, let list = out as? [AnyObject], list.count == attributes.count else {
+            // An app that timed out or dropped the element would only time out again, ten times over.
+            if [.cannotComplete, .invalidUIElement, .apiDisabled].contains(error) { return Array(repeating: nil, count: attributes.count) }
+            return attributes.map { value(e, $0) }
+        }
+        return list.map { v in
+            if CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetType(v as! AXValue) == .axError { return nil }
+            return v is NSNull ? nil : v
+        }
+    }
+
     static func titleFromUIElement(_ e: AXUIElement) -> String? {
         element(e, kAXTitleUIElementAttribute).flatMap(stringValue)
     }
@@ -450,6 +597,11 @@ public enum Inspector {
 
     static func stringValue(_ e: AXUIElement) -> String? {
         guard !isSecure(e) else { return nil }
+        return plainValue(e)
+    }
+
+    /// The element's value as text, without the secure check: the caller has made it.
+    static func plainValue(_ e: AXUIElement) -> String? {
         if let s = string(e, kAXValueAttribute) { return s }
         if let a = value(e, kAXValueAttribute) as? NSAttributedString, !a.string.isEmpty { return a.string }
         return nil
