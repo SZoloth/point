@@ -6,7 +6,7 @@ import SwiftUI
 enum PullLayout {
     static let cardWidth: CGFloat = 300
     static let cardPadding: CGFloat = Theme.padding
-    static let cardImageMax = CGSize(width: cardWidth - cardPadding * 2, height: 180)
+    static let cardImageMax = CGSize(width: cardWidth - cardPadding * 2, height: 120)
     static let dockPadding: CGFloat = 8
     static let dockImageMax = CGSize(width: 72, height: 54)
 
@@ -41,65 +41,8 @@ struct PullPicture: View {
     }
 }
 
-/// What you just grabbed, lifted off the screen, with one optional line about what you like in it.
-/// Return saves, with or without the line; Esc throws the pull away.
-struct PullEditor: View {
-    let image: NSImage?
-    let imageSize: CGSize
-    /// Sets that already exist, offered under the field so the same name is reused rather than misspelled.
-    var sets: [String] = []
-    /// Gets the raw line, "@name" words included; the app splits it into the intent and the sets.
-    var onSave: (String?) -> Void
-    var onDiscard: () -> Void
-
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        Surface(padding: PullLayout.cardPadding) {
-            VStack(alignment: .leading, spacing: 10) {
-                PullPicture(image: image, size: imageSize)
-                TextField("What do you like? @name files it in a set", text: $text)
-                    .textFieldStyle(.plain)
-                    .font(Theme.body)
-                    .focused($focused)
-                    .fieldBackground(focused: focused)
-                    .onSubmit { save() }
-                    .onKeyPress(.escape, phases: .down) { _ in
-                        onDiscard()
-                        return .handled
-                    }
-                if !sets.isEmpty {
-                    SetChips(sets: sets, typed: Set(PullSet.mentions(in: text))) { name in toggle(name) }
-                }
-                HStack(spacing: 12) {
-                    KeyHint(key: "return", label: "Save")
-                    KeyHint(key: "esc", label: "Discard")
-                }
-            }
-        }
-        .frame(width: PullLayout.cardWidth)
-        .onAppear { focused = true }
-    }
-
-    private func save() {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        onSave(t.isEmpty ? nil : t)
-    }
-
-    /// A chip adds "@name" to the line, or takes it out if it is already there.
-    private func toggle(_ name: String) {
-        if PullSet.mentions(in: text).contains(name) {
-            text = PullSet.removing(name, from: text)
-        } else {
-            text = (text.trimmingCharacters(in: .whitespaces) + " @" + name).trimmingCharacters(in: .whitespaces)
-        }
-        focused = true
-    }
-}
-
 /// The sets that exist, as small buttons. A set named in the line shows as chosen.
-private struct SetChips: View {
+struct SetChips: View {
     let sets: [String]
     let typed: Set<String>
     var onToggle: (String) -> Void
@@ -127,7 +70,7 @@ private struct SetChips: View {
     }
 }
 
-private struct KeyHint: View {
+struct KeyHint: View {
     let key: String
     let label: String
 
