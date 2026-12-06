@@ -52,6 +52,8 @@ Any MCP client works the same way: run `point mcp` as a stdio server.
 | Click | Select the highlighted element |
 | Drag | Select every element inside the rectangle |
 | Tab | Flip the guess (Point or Pull) before you click |
+| ⌘ (hold) | Look through wrappers and overlays to the smallest element under the pointer |
+| ↑ / ↓ | Select the parent / go back toward the child |
 | ⌘1 / ⌘2 / ⌘3 | In the card: Point, Pull or Both |
 | Return / Shift-Return | Save / new line in the note |
 | Esc or right-click | Discard the card, or stop selecting |
@@ -100,7 +102,7 @@ Dial needs Chrome's **View › Developer › Allow JavaScript from Apple Events*
 
 ## Pull: grab someone else's UI as a reference
 
-Pointing is feedback on your own app. Pulling is the reverse: you save someone else's UI as inspiration for your agent. Both start the same way. Press ⌥⇧A, hover over any element in any app (or drag a rectangle) and click once. Point guesses the action while you hover: Point for your own work, Pull for anything else. Your own work is a page on localhost or a `.test` domain, a `file://` page, an app built in Xcode or SwiftPM, anything with a `PointSource` tag, and any app you have pointed at before (browsers excepted, since one note on one site says nothing about the next). The outline and the chip show the guess: solid and pin-coloured for Point, dashed and blue-green for Pull. Press Tab to flip it before you click, or press ⌥⇧P to start with Pull.
+Pointing is feedback on your own app. Pulling is the reverse: you save someone else's UI as inspiration for your agent. Both start the same way. Press ⌥⇧A, hover over any element in any app (or drag a rectangle) and click once. Point guesses the action while you hover: Point for your own work, Pull for anything else. Your own work is a page on localhost or a `.test` domain, a `file://` page, an app built in Xcode or SwiftPM, anything with a `PointSource` tag, and any app you have pointed at before (browsers excepted, since one note on one site says nothing about the next). The outline and the chip show the guess: solid and pin-coloured for Point, dashed and blue-green for Pull. Press Tab to flip it before you click, or press ⌥⇧P to start with Pull. A click saves exactly what is outlined.
 
 A click opens one card with the picture, the element's name and three choices: Point, Pull or Both. The card opens on the guess, and ⌘1, ⌘2 and ⌘3 switch. Point saves a note for your agent ("What should change?"). Pull saves a reference ("What do you like?", optional) and Both saves each from the one selection, with a field for each (Tab moves between them). What you typed stays when you switch. Return saves and Esc discards. A pull records the element's size, a palette of its dominant colours, up to 40 of the elements inside it as role and position only, and a screenshot. A saved pull is copied to the clipboard as Markdown and drops into the bottom-right corner as a thumbnail, like a fresh screenshot: drag it into your agent, or click it to copy it again. It leaves after a few seconds unless the pointer is on it. It numbers each pull ("Pull 3") and never reuses a number.
 
