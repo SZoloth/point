@@ -30,8 +30,8 @@ struct WelcomeView: View {
         Surface(padding: 16) {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Point").font(.system(size: 17, weight: .semibold))
-                    Text("Click anything on your Mac, say what's wrong, and your coding agent gets the note.")
+                    Text("Point").font(.system(size: 20, weight: .semibold))
+                    Text("Point at anything on your Mac, say what's wrong, and your coding agent gets the note.")
                         .font(Theme.body)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -47,11 +47,11 @@ struct WelcomeView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 VStack(spacing: 0) {
-                    permission("Accessibility", detail: "To see which element you clicked", granted: model.accessibility) {
+                    permission("Accessibility", detail: "To see which element you click", granted: model.accessibility) {
                         Inspector.requestTrust()
                     }
                     Divider().opacity(0.5)
-                    permission("Screen Recording", detail: "To attach a picture of it", granted: model.screenRecording) {
+                    permission("Screen Recording", detail: "Optional. Attaches a picture; reopen Point after allowing it", granted: model.screenRecording) {
                         Inspector.requestScreenRecording()
                     }
                 }

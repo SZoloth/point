@@ -63,8 +63,9 @@ final class OnboardingModel {
     var onStartPointing: () -> Void = {}
     var onFinish: () -> Void = {}
 
-    init() {
-        step = UserDefaults.standard.string(forKey: "onboardingStep").flatMap(Step.init) ?? .welcome
+    /// `step` names the step to open on; otherwise it resumes the saved one.
+    init(step: Step? = nil) {
+        self.step = step ?? UserDefaults.standard.string(forKey: "onboardingStep").flatMap(Step.init) ?? .welcome
     }
 
     static var isComplete: Bool { UserDefaults.standard.bool(forKey: "onboarded") }
@@ -446,8 +447,8 @@ private struct PracticeCard: View {
             }
         }
         .padding(14)
-        .background(.white.opacity(0.05), in: .rect(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.08), lineWidth: 0.5))
+        .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous).strokeBorder(.white.opacity(0.08), lineWidth: 0.5))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Practice card: a profile form with a Save button")
     }

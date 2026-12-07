@@ -182,8 +182,8 @@ private struct CustomColorEditor: View {
                     .focused($hexFocused)
                     .padding(.horizontal, 8)
                     .frame(height: 24)
-                    .background(.white.opacity(0.06), in: .rect(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(hexInvalid ? .red : hexFocused ? Color.accentColor : .clear, lineWidth: 1))
+                    .background(.white.opacity(0.06), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.innerRadius, style: .continuous).strokeBorder(hexInvalid ? .red : hexFocused ? Color.accentColor : .clear, lineWidth: 1))
                     .onSubmit(applyHex)
                     .onChange(of: hexFocused) { if !hexFocused { applyHex() } }
                     .accessibilityLabel("Hex colour")

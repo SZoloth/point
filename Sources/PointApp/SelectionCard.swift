@@ -94,7 +94,8 @@ struct SelectionCard: View {
                     .textSelection(.enabled)
                     .transition(Theme.rise(-4, reduceMotion: reduceMotion))
                 }
-                ChoiceControl(choice: $choice, canPoint: canPoint, canPull: canPull)
+                // Only one capture worked (or practice): there is nothing to choose, so no control to read past.
+                if canPoint && canPull { ChoiceControl(choice: $choice, canPoint: canPoint, canPull: canPull) }
                 fields
                 footer
             }
@@ -112,11 +113,9 @@ struct SelectionCard: View {
     }
 
     private var fields: some View {
-        // In Both, the two groups sit further apart than a label from its own field.
-        VStack(alignment: .leading, spacing: choice == .both ? 16 : 10) {
+        VStack(alignment: .leading, spacing: 10) {
             if choice.savesNote {
                 VStack(alignment: .leading, spacing: 6) {
-                    if choice == .both { fieldLabel(.point) }
                     TextField("What should change?", text: $note, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(Theme.body)
@@ -135,7 +134,6 @@ struct SelectionCard: View {
             }
             if choice.savesPull {
                 VStack(alignment: .leading, spacing: 6) {
-                    if choice == .both { fieldLabel(.pull) }
                     // Once sets exist their chips show the @name syntax, so the hint only teaches it before then.
                     TextField(sets.isEmpty ? "What do you like? @name files it in a set" : "What do you like?", text: $reference)
                         .textFieldStyle(.plain)
@@ -153,16 +151,6 @@ struct SelectionCard: View {
             }
         }
         .animation(Theme.quick, value: choice)
-    }
-
-    /// In Both, each field is named with the same mark and word as its segment.
-    private func fieldLabel(_ kind: SelectionChoice) -> some View {
-        HStack(spacing: 6) {
-            ChoiceMark(choice: kind)
-            Text(kind == .point ? "Point" : "Pull")
-        }
-        .font(.system(size: 11))
-        .foregroundStyle(.secondary)
     }
 
     private var footer: some View {

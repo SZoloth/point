@@ -1,5 +1,6 @@
 @preconcurrency import ApplicationServices
 import AppKit
+import Network
 import Carbon.HIToolbox
 import SwiftUI
 import PointCapture
@@ -86,7 +87,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
-        try? store.prune()
+        tidy()
+        // A menu bar app runs for weeks: tidy once a day, not only at launch.
+        Timer.scheduledTimer(withTimeInterval: 86_400, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tidy() } }
         webhook.url = Prefs.webhookURL
         webhook.autoSend = Prefs.webhookAutoSend
         webhook.attach(to: store)
@@ -297,17 +300,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func practicePick(at point: CGPoint) {
         mode.suspend()
         onboarding.practice = .writing
-        let view = NoteEditor(
+        // The same card a real click opens, with Point the only choice: practice saves nothing.
+        let view = SelectionCard(
             title: OnboardingModel.practiceTitle,
             source: OnboardingModel.practiceSource,
             details: ["Practice: Point doesn't save or send this note"],
-            onSave: { [weak self] text in
+            image: nil,
+            imageSize: .zero,
+            canPull: false,
+            initial: .point,
+            onSave: { [weak self] _, text, _ in
                 guard let self, editorDraft == Self.practiceDraft else { return }
                 closeEditor()
                 mode.exit()
                 onboarding.practiceSent(text)
             },
-            onCancel: { [weak self] in
+            onDiscard: { [weak self] in
                 guard let self, editorDraft == Self.practiceDraft else { return }
                 closeEditor()
                 onboarding.practice = .pointing
@@ -316,10 +324,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         closeEditor()
         markerNumber.value = 1
         showMarker(at: point)
-        let panel = FloatingPanel(content: view, size: CGSize(width: 300, height: 160))
+        let panel = FloatingPanel(content: view, size: CGSize(width: PullLayout.cardWidth, height: 200))
         panel.show(at: point)
         editor = panel
         editorDraft = Self.practiceDraft
+    }
+
+    /// Old events and the screenshots of notes closed a week ago.
+    private func tidy() {
+        try? store.prune()
     }
 
     /// macOS applies a Screen Recording grant only to a fresh launch. Onboarding resumes where it was.
@@ -392,8 +405,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             serverError = "Point's token file \(failure.summary)"
             serverAdvice = "\(failure.advice) Then reopen Point."
             log("server not started: \(failure)")
-        } catch {
+        } catch NWError.posix(.EADDRINUSE) {
             serverError = "Port \(port) is already in use"
+        } catch {
+            serverError = "Agents can't connect: \(error.localizedDescription)"
+            log("server not started: \(error)")
         }
     }
 
@@ -545,7 +561,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else {
                 copyToPasteboard(DialWriter.markdown(skipped.map(\.0)))
                 let reason = skipped.first?.1 ?? ""
-                showToast((written.isEmpty ? "" : "Saved to \(files). ") + "Copied \(skipped.count == 1 ? "1 change" : "\(skipped.count) changes") Point couldn't write: \(reason)", seconds: 6)
+                let unsaved = skipped.count == 1 ? "1 change wasn't saved" : "\(skipped.count) changes weren't saved"
+                showToast((written.isEmpty ? "" : "Saved to \(files). ") + "\(unsaved) (\(reason.trimmingCharacters(in: CharacterSet(charactersIn: ".")))). It's on your clipboard.", seconds: 6)
             }
         }
     }
@@ -1213,13 +1230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A short message above the toolbar's spot, bottom right, away from the content you're pointing at.
     private func showToast(_ message: String, symbol: String? = nil, seconds: Double = 2.5) {
         toast?.dismiss()
-        let view = Surface(padding: 10) {
-            HStack(spacing: 8) {
-                if let symbol { ToastSymbol(name: symbol) }
-                Text(message).font(Theme.body).frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        let panel = FloatingPanel(content: view, size: CGSize(width: 320, height: 60))
+        let panel = FloatingPanel(content: ToastView(message: message, symbol: symbol), size: CGSize(width: 320, height: 60))
         panel.clickThrough = true
         let screen = NSScreen.main?.visibleFrame ?? .zero
         let size = panel.fittingContentSize

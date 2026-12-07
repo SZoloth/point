@@ -15,12 +15,11 @@ public enum Puller {
     public static func element(_ element: AXUIElement, at point: CGPoint = .zero, intent: String? = nil, screenshot: Bool = true, deadline: Date = .distantFuture) throws -> Pull {
         guard Inspector.isTrusted else { throw Pinner.Failure.notTrusted }
         guard Inspector.isValid(element) else { throw Pinner.Failure.nothingThere(point) }
-        let c = Inspector.describe(element)
-        let n = c.native
-        let frame = n.screenFrame?.cg ?? CGRect(origin: point, size: .zero)
-        var p = Pull(label: "\(n.appName) · \(Inspector.pullName(element))", appName: n.appName, screenFrame: Rect(frame))
+        let c = Inspector.pullContext(of: element)
+        let frame = c.frame ?? CGRect(origin: point, size: .zero)
+        var p = Pull(label: "\(c.appName) · \(Inspector.pullName(element))", appName: c.appName, screenFrame: Rect(frame))
         fill(&p, from: c, intent: intent)
-        p.role = Pull.safeRole(n.role)
+        p.role = Pull.safeRole(c.role)
         p.children = Inspector.children(of: element, within: frame, deadline: deadline)
         if screenshot, frame.width > 0, frame.height > 0 { attach(to: &p, frame: frame, margin: 24, deadline: deadline) }
         return p
@@ -30,21 +29,21 @@ public enum Puller {
     public static func region(_ rect: CGRect, intent: String? = nil, screenshot: Bool = true, excluding pid: pid_t = getpid(), deadline: Date = .distantFuture) -> Pull {
         let center = CGPoint(x: rect.midX, y: rect.midY)
         let element = Inspector.isTrusted ? Inspector.element(at: center, excluding: pid) : nil
-        let c = element.map(Inspector.describe)
+        let c = element.map(Inspector.pullContext)
         let owner = Inspector.windowOwner(at: center, excluding: pid).flatMap { NSRunningApplication(processIdentifier: $0) }
-        let app = c?.native.appName ?? owner?.localizedName ?? "Screen"
+        let app = c?.appName ?? owner?.localizedName ?? "Screen"
         var p = Pull(label: "\(app) · region", appName: app, screenFrame: Rect(rect))
         if let c { fill(&p, from: c, intent: intent) } else { p.intent = intent; p.bundleId = owner?.bundleIdentifier }
         if screenshot, rect.width > 0, rect.height > 0 { attach(to: &p, frame: rect, margin: 0, deadline: deadline) }
         return p
     }
 
-    private static func fill(_ p: inout Pull, from c: CapturedElement, intent: String?) {
+    private static func fill(_ p: inout Pull, from c: Inspector.PullContext, intent: String?) {
         p.intent = intent
-        p.bundleId = c.native.bundleId
-        p.windowTitle = c.native.windowTitle
-        // A web page's address, without its query. An app window's made-up app:// address says nothing.
-        p.url = c.url.hasPrefix("app://") ? nil : Inspector.sanitizedURL(c.url)
+        p.bundleId = c.bundleId
+        p.windowTitle = c.windowTitle
+        // A web page's address, without its query; an app window has none.
+        p.url = c.url
     }
 
     /// Takes the picture and reads the palette from the same pixels, minus the margin, so the surroundings don't count.

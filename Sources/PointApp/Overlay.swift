@@ -37,19 +37,19 @@ private final class KeyCap {
     let width: CGFloat
 
     init(_ label: String, font: NSFont, scale: CGFloat) {
-        width = ceil(NSAttributedString(string: label, attributes: [.font: font]).size().width) + 8
-        layer.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        width = ceil(NSAttributedString(string: label, attributes: [.font: font]).size().width) + 10
+        layer.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
         layer.cornerRadius = 4
         layer.cornerCurve = .continuous
         text.string = NSAttributedString(string: label, attributes: [.font: font, .foregroundColor: NSColor.white.withAlphaComponent(0.8)])
         text.alignmentMode = .center
         text.contentsScale = scale
-        text.frame = CGRect(x: 0, y: 1, width: width, height: 12)
+        text.frame = CGRect(x: 0, y: 2, width: width, height: 12)
         layer.addSublayer(text)
     }
 
     func place(at x: CGFloat) {
-        layer.frame = CGRect(x: x, y: 2, width: width, height: 14)
+        layer.frame = CGRect(x: x, y: 2, width: width, height: 16)
     }
 }
 
@@ -134,8 +134,11 @@ final class OverlayView: NSView {
         ring.cornerRadius = 4
         ring.cornerCurve = .continuous
         chip.backgroundColor = NSColor.black.withAlphaComponent(0.85).cgColor
-        chip.cornerRadius = 9
+        // The same pill as a pin's hover label: 20 pt, an 85% black with a faint white edge.
+        chip.cornerRadius = 10
         chip.cornerCurve = .continuous
+        chip.borderWidth = 0.5
+        chip.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
         chipText.contentsScale = scale
         chip.addSublayer(chipText)
         [commandCap, tabCap, stepCap].forEach { chip.addSublayer($0.layer) }
@@ -283,18 +286,18 @@ final class OverlayView: NSView {
         let text = NSMutableAttributedString(attributedString: verb)
         text.append(tail(ChipText.middleTruncated(target.name) { tail($0).size().width <= room }))
         let textWidth = ceil(text.size().width)
-        // Left to right: ⌘ when it picked this, the name, then tab and ↑↓ for what the keyboard can still do.
+        // The verb and name always start at the same place; the keys follow: ⌘ when it picked this, then tab and ↑↓.
         let showCommand = target.pierced, showTab = target.flippable && !target.commandHeld, showStep = target.canStep
-        var x: CGFloat = 8
-        if showCommand { x += commandCap.width + 6 }
-        let textX = x
-        x += textWidth
-        let tabX = x + 6
-        if showTab { x = tabX + tabCap.width }
-        let stepX = x + (showTab ? 4 : 6)
-        if showStep { x = stepX + stepCap.width }
-        let chipWidth = x + (showTab || showStep ? 5 : 8)
-        var c = CGRect(x: r.minX, y: r.maxY + 4, width: chipWidth, height: 18)
+        let textX: CGFloat = 8
+        var x = textX + textWidth
+        var caps: [(KeyCap, CGFloat)] = []
+        for (cap, shown) in [(commandCap, showCommand), (tabCap, showTab), (stepCap, showStep)] where shown {
+            x += caps.isEmpty ? 6 : 4
+            caps.append((cap, x))
+            x += cap.width
+        }
+        let chipWidth = x + (caps.isEmpty ? 8 : 2)
+        var c = CGRect(x: r.minX, y: r.maxY + 4, width: chipWidth, height: 20)
         if c.maxY > bounds.maxY { c.origin.y = r.minY - c.height - 4 }
         c.origin.x = min(max(c.minX, bounds.minX + 4), bounds.maxX - c.width - 4)
 
@@ -310,14 +313,12 @@ final class OverlayView: NSView {
         dash.path = CGPath(roundedRect: CGRect(origin: .zero, size: r.size).insetBy(dx: 0.75, dy: 0.75), cornerWidth: 4, cornerHeight: 4, transform: nil)
         dash.opacity = pull ? 1 : 0
         chip.frame = c
-        chipText.frame = CGRect(x: textX, y: 2, width: textWidth, height: 14)
+        chipText.frame = CGRect(x: textX, y: 3, width: textWidth, height: 14)
         chipText.string = text
         commandCap.layer.isHidden = !showCommand
         tabCap.layer.isHidden = !showTab
         stepCap.layer.isHidden = !showStep
-        commandCap.place(at: 8)
-        tabCap.place(at: tabX)
-        stepCap.place(at: stepX)
+        for (cap, at) in caps { cap.place(at: at) }
         ring.opacity = 1
         chip.opacity = 1
         CATransaction.commit()

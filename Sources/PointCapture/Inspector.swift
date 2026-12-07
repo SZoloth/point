@@ -192,7 +192,7 @@ public enum Inspector {
     public static func shortName(_ e: AXUIElement) -> String {
         let role = (string(e, kAXRoleDescriptionAttribute) ?? string(e, kAXRoleAttribute) ?? "element").capitalized
         let name = string(e, kAXTitleAttribute) ?? string(e, kAXDescriptionAttribute) ?? stringValue(e)
-            ?? string(e, kAXIdentifierAttribute).map(SourceTag.stripped)
+            ?? string(e, kAXIdentifierAttribute).map { SourceTag.id($0) ?? SourceTag.parse($0).map { URL(fileURLWithPath: $0).lastPathComponent } ?? $0 }
         guard let name else { return role }
         return "\(role) “\(name.prefix(48))”"
     }
@@ -226,6 +226,28 @@ public enum Inspector {
             cursor = parent
         }
         return (nil, pid > 0 ? pid : nil)
+    }
+
+    /// Everything a pull keeps about an element, and nothing more: no titles, values or text, which `describe` reads
+    /// for notes. The window title and the page address (without its query) are the stated exceptions.
+    public struct PullContext {
+        public var appName: String
+        public var bundleId: String?
+        public var role: String
+        public var windowTitle: String?
+        public var url: String?
+        public var frame: CGRect?
+    }
+
+    public static func pullContext(of e: AXUIElement) -> PullContext {
+        var pid: pid_t = 0
+        AXUIElementGetPid(e, &pid)
+        let app = NSRunningApplication(processIdentifier: pid)
+        let window = element(e, kAXWindowAttribute) ?? window(of: e)
+        return PullContext(appName: app?.localizedName ?? "Unknown", bundleId: app?.bundleIdentifier,
+                           role: string(e, kAXRoleAttribute) ?? "AXUnknown",
+                           windowTitle: window.flatMap { string($0, kAXTitleAttribute) },
+                           url: hoverContext(of: e).pageURL.map(sanitizedURL), frame: frame(of: e))
     }
 
     public static func frame(of e: AXUIElement) -> CGRect? {
@@ -270,7 +292,6 @@ public enum Inspector {
             n.windowTitle = string(window, kAXTitleAttribute)
             n.windowFrame = frame(of: window).map(Rect.init)
         }
-        n.indexPath = indexPath(chain)
 
         let source = chain.reversed().lazy.compactMap { string($0, kAXIdentifierAttribute).flatMap(SourceTag.parse) }.first
         let webArea = chain.last { string($0, kAXRoleAttribute) == "AXWebArea" }
@@ -279,7 +300,7 @@ public enum Inspector {
         let pageURL = rawURL.map(sanitizedURL)
         n.pageKey = rawURL.flatMap(pageKey)
         let url = pageURL ?? "app://\(n.bundleId ?? n.appName)/\((n.windowTitle ?? "window").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "window")"
-        if let shown = n.identifier, SourceTag.parse(shown) != nil { n.identifier = SourceTag.stripped(shown) }
+        if let shown = n.identifier, SourceTag.parse(shown) != nil { n.identifier = SourceTag.id(shown) }
 
         return CapturedElement(
             native: n,
@@ -448,7 +469,7 @@ public enum Inspector {
 
     static func segment(_ e: AXUIElement) -> String {
         let role = string(e, kAXRoleAttribute) ?? "?"
-        if let id = string(e, kAXIdentifierAttribute) { return "\(role)#\(SourceTag.stripped(id))" }
+        if let id = string(e, kAXIdentifierAttribute).flatMap(SourceTag.id) { return "\(role)#\(id)" }
         let classes = ((value(e, "AXDOMClassList") as? [String]) ?? []).prefix(3).map { "." + $0 }.joined()
         if let id = string(e, "AXDOMIdentifier") { return "\(role)#\(id)\(classes)" }
         if !classes.isEmpty { return role + classes }
@@ -456,15 +477,6 @@ public enum Inspector {
             return "\(role)[\"\(name.prefix(40))\"]"
         }
         return role
-    }
-
-    static func indexPath(_ chain: [AXUIElement]) -> [Int] {
-        var path: [Int] = []
-        for (parent, child) in zip(chain, chain.dropFirst()) {
-            let kids = (value(parent, kAXChildrenAttribute) as? [AXUIElement]) ?? []
-            path.append(kids.firstIndex { CFEqual($0, child) } ?? -1)
-        }
-        return path
     }
 
     static func nearbyText(_ e: AXUIElement) -> String? {
@@ -642,10 +654,12 @@ public enum SourceTag {
         return String(loc)
     }
 
-    public static func stripped(_ identifier: String) -> String {
+    /// The identifier a person gave, without Point's location: "save" for "save@/a/B.swift:3", the identifier itself
+    /// when it is not a tag, and nil for a tag with no id of its own (its location is already the note's Source line).
+    public static func id(_ identifier: String) -> String? {
         guard parse(identifier) != nil, let at = identifier.lastIndex(of: "@") else { return identifier }
         let base = String(identifier[..<at])
-        return base.isEmpty ? identifier : base
+        return base.isEmpty ? nil : base
     }
 }
 

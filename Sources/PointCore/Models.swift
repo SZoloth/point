@@ -123,6 +123,7 @@ public struct NativeContext: Codable, Sendable, Equatable {
     public var label: String?
     public var value: String?
     /// Sibling index path from the window down, e.g. [0, 2, 1].
+    /// No longer recorded (nothing read it, and it cost a child-list read per ancestor); kept so older notes decode.
     public var indexPath: [Int]?
     /// PNG of the element with some margin, when screen capture is allowed.
     public var screenshot: String?

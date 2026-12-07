@@ -259,8 +259,10 @@ struct DialPanel: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 6) {
                                     Text(rule.selector).font(Theme.mono).lineLimit(1)
-                                    Text(DialWriter.path(for: rule.source).map { URL(fileURLWithPath: $0).lastPathComponent } ?? "not a local file")
-                                        .font(Theme.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    // The file a rule lives in, when it is one; a rule from elsewhere just has no name here.
+                                    if let file = DialWriter.path(for: rule.source).map({ URL(fileURLWithPath: $0).lastPathComponent }) {
+                                        Text(file).font(Theme.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                 }
                                 ForEach(rule.props, id: \.self) { prop in
                                     DialRow(model: model, rule: rule, prop: prop)
@@ -272,7 +274,7 @@ struct DialPanel: View {
                 .frame(maxHeight: 360)
                 .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
-                    Text("Esc puts the page back").font(Theme.caption).foregroundStyle(.tertiary)
+                    KeyHint(key: "esc", label: "Revert")
                     Spacer()
                     PillButton(title: model.saving ? "Saving…" : "Save", prominent: true) { model.onSave() }
                         .disabled(model.edited == 0 || model.saving)
@@ -280,7 +282,7 @@ struct DialPanel: View {
                 }
             }
         }
-        .frame(width: 320)
+        .frame(width: PullLayout.cardWidth)
         .onExitCommand { model.onClose() }
     }
 }
@@ -299,7 +301,9 @@ private struct DialRow: View {
                 .disabled(model.saving)
             Text(DialModel.format(v, unit: prop.unit))
                 .font(Theme.mono).monospacedDigit()
-                .foregroundStyle(DialModel.format(v, unit: prop.unit) == prop.value ? .secondary : .primary)
+                // Bright once it differs from where it started, compared as formatted so rounding ("0.875rem" shown
+                // as "0.88rem") doesn't count as a change.
+                .foregroundStyle(DialModel.format(v, unit: prop.unit) == DialModel.format(prop.number, unit: prop.unit) ? .secondary : .primary)
                 .frame(width: 58, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
