@@ -78,9 +78,10 @@ struct KeyHint: View {
         HStack(spacing: 4) {
             Text(key)
                 .font(.system(size: 10, weight: .medium))
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                // One keycap across Point, the same as the hover chip's: 16 pt tall, 5 pt sides, white at 12%.
+                .padding(.horizontal, 5)
+                .frame(height: 16)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             Text(label).font(Theme.caption)
         }
         .foregroundStyle(.secondary)

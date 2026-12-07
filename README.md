@@ -2,19 +2,9 @@
 
 Point at anything on your Mac, say what's wrong, and hand it to your coding agent.
 
-Point is a native macOS menu bar app. Press ⌥⇧A, hover over any element in any app, click it and type a note. Point records what the element is: its role, label, accessibility identifier, element path, window and app, plus a screenshot. In SwiftUI apps that use the `PointSource` package, it also records the exact file and line that created the view. Your agent reads the notes over MCP, fixes the code, and resolves each note. The pin disappears from your screen when it does.
+Press ⌥⇧A, click any element in any Mac app, and type what should change. A numbered pin marks the spot. Your coding agent gets the note over MCP with the element, a screenshot and, in SwiftUI apps that use `PointSource`, the exact file and line. When the agent fixes it, it resolves the note and the pin disappears.
 
-It does for native Mac apps what [Agentation](https://www.agentation.com) does for React pages. Notes use Agentation's open [Annotation Format Schema](https://www.agentation.com/schema) (AFS v1.1), and the local server follows Agentation's documented HTTP API, so tools written for that format can read Point's notes.
-
-## Point and Agentation side by side
-
-| | Agentation | Point |
-|---|---|---|
-| Works in | React web apps you add a component to | Any Mac app, plus web pages in Safari, Chrome and Dia |
-| Finds elements through | The DOM and React fiber tree | The macOS Accessibility API |
-| Source location | React component tree | `file:line` from the `.point()` modifier in SwiftUI |
-| Install in your app | Required | Optional (only for exact source lines) |
-| Agent connection | MCP, HTTP, webhooks | MCP, HTTP, server-sent events, webhooks |
+It does for native Mac apps what [Agentation](https://www.agentation.com) does for React pages, and it uses Agentation's note format, so tools written for that format can read Point's notes.
 
 ## Install
 
@@ -27,12 +17,7 @@ cp -R dist/Point.app /Applications/
 open /Applications/Point.app
 ```
 
-The first time Point opens, it walks you through setup:
-
-1. Pick a pin colour, or make your own with the hue and tone sliders, a hex value or the eyedropper. Point keeps every colour within a brightness range that stands out on light and dark pages and keeps the white number readable. The setup window has the same picker for later.
-2. Grant **Accessibility**, so Point can read elements, and optionally **Screen Recording**, so it can attach screenshots. macOS reopens Point after a Screen Recording grant, and setup picks up where it left off.
-3. Practise on a sample form: press ⌥⇧A, click Save, write a note, and see exactly what your agent would get. Point doesn't save the practice note, and Point itself sends nothing anywhere; an agent you connect may send notes and pictures to its model provider.
-4. Copy the command that connects Claude Code. The step ticks itself when Claude Code connects. A second option also starts a Claude Code session that waits for your notes and fixes each one.
+The first time Point opens, a short setup asks for Accessibility (and, optionally, Screen Recording for screenshots), lets you practise one note, and connects Claude Code. Point itself sends nothing anywhere; an agent you connect may send notes and pictures to its model provider.
 
 Later, open Point again from Finder or Spotlight to bring back the setup window with the shortcut and permissions. It's also the way in if a full menu bar hides Point's icon.
 
@@ -42,7 +27,11 @@ Connect Claude Code by hand:
 claude mcp add --scope user point -- /Applications/Point.app/Contents/MacOS/point mcp
 ```
 
-Any MCP client works the same way: run `point mcp` as a stdio server.
+Any MCP client works the same way: run `point mcp` as a stdio server. To use the `point` command in a terminal:
+
+```sh
+ln -sf /Applications/Point.app/Contents/MacOS/point /usr/local/bin/point
+```
 
 ## Use it
 
@@ -64,21 +53,11 @@ Any MCP client works the same way: run `point mcp` as a stdio server.
 
 While you point, a toolbar in the bottom-right corner shows how many notes are open. Its buttons hide the pins, copy the notes as Markdown for pasting into a chat, clear them all (it asks first), and stop pointing. Point never touches your clipboard unless you ask it to.
 
-A drag pins one note to everything inside the rectangle: the note lists each element by name, path and source line, and its pin is a rounded square instead of a circle. It is marked `isMultiSelect`, as Agentation marks its drag selections.
+A drag pins one note to everything inside the rectangle: the note lists each element by name, path and source line, and its pin is a rounded square instead of a circle.
 
 Click a pin to read the agent's replies, answer them, mark the note resolved, or reopen it. Replies arrive while the thread is open.
 
-Then ask your agent: *"Address my Point notes."*
-
-### Webhooks
-
-Set a URL under **Webhook → Set URL…** in the menu bar menu, and Point posts your notes there as JSON in the same format as [Agentation's webhooks](https://www.agentation.com/webhooks), so a receiver written for Agentation works unchanged. Every request carries `annotation.add`, `annotation.update`, `annotation.delete`, `annotations.clear` or `submit` in its `event` field.
-
-- With **Send every change automatically** on, each new, edited, resolved or deleted note goes out as it happens, and the toolbar's Clear sends `annotations.clear`.
-- With it off, nothing goes out until you press the toolbar's paper plane or **Send open notes now**, which sends one `submit` holding every open note and the same Markdown Copy gives.
-- **Copy detail → Clear notes after copying or sending** dismisses the notes you hand off, whether you copy them or send them.
-
-Network errors, timeouts, 429 and 5xx answers are retried three times with backoff, honouring `Retry-After`. Every attempt carries the same `X-Point-Delivery-Id` (also sent as `X-Agentation-Delivery-Id`), so a receiver can drop duplicates. Pending deliveries live in memory and are lost if Point quits. Replies in a thread aren't sent.
+Then ask your agent: *"Address my Point notes. Fix each one and resolve it."* Each pin disappears as the agent resolves its note. Setup can also start a Claude Code session that waits for notes and picks up each one as you make it.
 
 ## Note format your agent receives
 
@@ -91,9 +70,12 @@ Source: /Users/you/Projects/app/ProfileView.swift:19
 Path: AXWindow > AXGroup > AXSplitGroup > AXGroup > AXScrollArea > AXGroup > AXButton#upload
 Identifier: upload
 Screenshot: ~/.point/shots/ann_62a80390acdf.png
+Annotation id: ann_62a80390acdf
 ```
 
-The MCP server has fourteen tools: `point_get_all_pending`, `point_get_pending`, `point_list_sessions`, `point_get_session`, `point_acknowledge`, `point_reply`, `point_resolve`, `point_dismiss`, `point_get_screenshot`, `point_watch_annotations`, `point_get_pulls`, `point_get_pull`, `point_get_pull_sets` and `point_get_pull_set`. `point_get_screenshot` returns a note's picture as an image, so the agent sees it without reading files. `point_watch_annotations` blocks until you pin something or reply to a note the agent already has, so an agent can run in a loop and pick up notes and answers as you make them.
+The MCP tools return notes in this form too, with the person's replies as `Reply:` lines and the agent's as `Agent:` lines.
+
+An agent mostly needs five MCP tools: `point_get_all_pending` (every open note), `point_watch_annotations` (wait for the next one), `point_get_screenshot`, `point_reply` and `point_resolve`. The rest (sessions, `point_acknowledge`, `point_dismiss`, and the pull tools) follow Agentation's API. `point_watch_annotations` blocks until you pin something or reply to a note the agent already has, so an agent can run in a loop and pick up notes and answers as you make them.
 
 ## Dial: tune a web page's CSS with sliders
 
@@ -125,7 +107,7 @@ Type `@name` anywhere on a pull's card to file it in a set (`@brutal the thick b
 
 ## Exact source lines in SwiftUI
 
-Add the `PointSource` library to your app and tag the views you want to point at:
+Add the `PointSource` library to your app (in Xcode, File → Add Package Dependencies with `https://github.com/SZoloth/point`; in `Package.swift`, `.package(url: "https://github.com/SZoloth/point", branch: "main")` and the `PointSource` product) and tag the views you want to point at:
 
 ```swift
 import PointSource
@@ -134,7 +116,7 @@ Button("Save") { save() }
     .point("save")        // identifier becomes "save@/path/File.swift:42" in debug builds
 ```
 
-In release builds `.point("save")` sets a plain `save` identifier and leaves out the path. Without the package, the agent still gets the element's label, role, path, window and screenshot, and usually finds the code by searching for them.
+In release builds `.point("save")` sets a plain `save` identifier and leaves out the path. In debug builds the identifier carries the path, so a UI test that looks up `app.buttons["save"]` should match on the prefix (`identifier BEGINSWITH "save@"`) or run against a release build. Without the package, the agent still gets the element's label, role, path, window and screenshot, and usually finds the code by searching for them.
 
 ## Source-finding test results
 
@@ -172,6 +154,26 @@ Notes and pulls live in `~/.point/store.db` and screenshots in `~/.point/shots/`
 Every request except `GET /health` needs `Authorization: Bearer <token>`. Point creates the token on first start in `~/.point/token` (mode 0600; with `POINT_STORE` set it is `<store file>.token` instead), and `point mcp` and the other commands read it from there. To use another token, for example for a server on another machine, set `POINT_TOKEN` for both the server and the client. Browsers are refused unless their exact origin is listed in `POINT_CORS_ORIGINS` (comma-separated, such as `http://localhost:5173`), and they still need the token. With `curl`: `curl -H "Authorization: Bearer $(cat ~/.point/token)" http://127.0.0.1:4848/pending`.
 
 Point itself sends nothing anywhere unless you set a webhook, which receives your notes' text and details (screenshots stay on your Mac; only their file paths go). An agent you connect may send notes and pictures to its model provider.
+
+## Webhooks
+
+Set a URL under **Webhook → Set URL…** in the menu bar menu, and Point posts your notes there as JSON in the same format as [Agentation's webhooks](https://www.agentation.com/webhooks), so a receiver written for Agentation works unchanged. Every request carries `annotation.add`, `annotation.update`, `annotation.delete`, `annotations.clear` or `submit` in its `event` field.
+
+- With **Send every change automatically** on, each new, edited, resolved or deleted note goes out as it happens, and the toolbar's Clear sends `annotations.clear`.
+- With it off, nothing goes out until you press the toolbar's paper plane or **Send open notes now**, which sends one `submit` holding every open note and the same Markdown Copy gives.
+- **Copy detail → Clear notes after copying or sending** dismisses the notes you hand off, whether you copy them or send them.
+
+Network errors, timeouts, 429 and 5xx answers are retried three times with backoff, honouring `Retry-After`. Every attempt carries the same `X-Point-Delivery-Id` (also sent as `X-Agentation-Delivery-Id`), so a receiver can drop duplicates. Pending deliveries live in memory and are lost if Point quits. Replies in a thread aren't sent.
+
+## Point and Agentation side by side
+
+| | Agentation | Point |
+|---|---|---|
+| Works in | React web apps you add a component to | Any Mac app, plus web pages in Safari, Chrome and Dia |
+| Finds elements through | The DOM and React fiber tree | The macOS Accessibility API |
+| Source location | React component tree | `file:line` from the `.point()` modifier in SwiftUI |
+| Install in your app | Required | Optional (only for exact source lines) |
+| Agent connection | MCP, HTTP, webhooks | MCP, HTTP, server-sent events, webhooks |
 
 ## Credits
 

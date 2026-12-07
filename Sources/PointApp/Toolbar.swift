@@ -48,19 +48,10 @@ struct Toolbar: View {
                     .disabled(model.count == 0)
             }
             if model.confirmingClear {
-                Button {
+                PillButton(title: "Clear \(noteCount(model.clearing.count))?", destructive: true, confirming: true) {
                     model.onClear(model.clearing)
                     withAnimation(Theme.quick) { model.confirmingClear = false }
-                } label: {
-                    Text("Clear \(noteCount(model.clearing.count))?")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .background(.red, in: .capsule)
-                        .contentTransition(.numericText(value: Double(model.clearing.count)))
                 }
-                .buttonStyle(PressableStyle())
                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
             } else {
                 icon("trash", help: "Clear open notes") {
@@ -74,7 +65,7 @@ struct Toolbar: View {
             icon("xmark", help: "Stop pointing (Esc)") { model.onClose() }
         }
         .padding(4)
-        .background(.black.opacity(0.82), in: .capsule)
+        .background(.black.opacity(0.78), in: .capsule)
         .background(.ultraThinMaterial, in: .capsule)
         .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
         .environment(\.colorScheme, .dark)

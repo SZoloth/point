@@ -424,18 +424,20 @@ func sample(_ comment: String = "Button is misaligned") -> Annotation {
     @Test func roundTrips() {
         let tag = PointCapture.SourceTag.make(id: "save", file: "/Users/me/App/SaveBar.swift", line: 18)
         #expect(PointCapture.SourceTag.parse(tag) == "/Users/me/App/SaveBar.swift:18")
-        #expect(PointCapture.SourceTag.stripped(tag) == "save")
+        #expect(PointCapture.SourceTag.id(tag) == "save")
     }
 
     @Test func ignoresOrdinaryIdentifiers() {
         #expect(PointCapture.SourceTag.parse("user@example.com") == nil)
         #expect(PointCapture.SourceTag.parse("NewTabButton") == nil)
-        #expect(PointCapture.SourceTag.stripped("NewTabButton") == "NewTabButton")
+        #expect(PointCapture.SourceTag.id("NewTabButton") == "NewTabButton")
     }
 
     @Test func anonymousTagKeepsTheLocationAsItsName() {
         let tag = PointCapture.SourceTag.make(id: nil, file: "/a/B.swift", line: 3)
         #expect(PointCapture.SourceTag.parse(tag) == "/a/B.swift:3")
+        // No id of its own: nothing to show as an identifier, so the path isn't repeated in Identifier and Path.
+        #expect(PointCapture.SourceTag.id(tag) == nil)
     }
 }
 
@@ -504,4 +506,25 @@ func sample(_ comment: String = "Button is misaligned") -> Annotation {
         let dir = Store.screenshotDirectory(override: nil, create: false)
         #expect(dir.path.hasSuffix("/.point/shots"))
     }
+
+    @Test func twoConnectionsWriteWithoutLocking() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("point-busy-\(UUID().uuidString).db").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let a = try Store(path: path), b = try Store(path: path)
+        let group = DispatchGroup()
+        final class Errors: @unchecked Sendable { var list: [Error] = []; let lock = NSLock() }
+        let errors = Errors()
+        for store in [a, b] {
+            group.enter()
+            DispatchQueue.global().async {
+                for i in 0..<200 {
+                    do { _ = try store.session(forURL: "app://test/\(i % 7)") } catch { errors.lock.withLock { errors.list.append(error) } }
+                }
+                group.leave()
+            }
+        }
+        group.wait()
+        #expect(errors.list.isEmpty, "\(errors.list.first.map { "\($0)" } ?? "")")
+    }
 }
+

@@ -30,7 +30,7 @@ final class PinPanel: NSPanel {
     static let height: CGFloat = Theme.pinSize * 2 + 6 + margin * 2
     var onClick: (() -> Void)?
 
-    init(number: Int, annotation: Annotation) {
+    init(number: Int, annotation: Annotation, entering: Bool = true) {
         super.init(contentRect: CGRect(x: 0, y: 0, width: Self.width, height: Self.height), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         // Just above the pointing overlay, so a pin stays hoverable and clickable while you point.
         level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
@@ -38,7 +38,7 @@ final class PinPanel: NSPanel {
         isOpaque = false
         hasShadow = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        let host = NSHostingView(rootView: PinDot(number: number, annotation: annotation, onClick: { [weak self] in self?.onClick?() }))
+        let host = NSHostingView(rootView: PinDot(number: number, annotation: annotation, entering: entering, onClick: { [weak self] in self?.onClick?() }))
         host.frame = CGRect(x: 0, y: 0, width: Self.width, height: Self.height)
         contentView = host
     }
@@ -56,7 +56,16 @@ struct PinDot: View {
     let onClick: () -> Void
     @State private var shown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
+    @State private var hovering: Bool
+
+    /// `entering` springs the pin in. A pin redrawn for a new status or number is already there, so it doesn't.
+    init(number: Int, annotation: Annotation, hovering: Bool = false, entering: Bool = true, onClick: @escaping () -> Void) {
+        self.number = number
+        self.annotation = annotation
+        self.onClick = onClick
+        _hovering = State(initialValue: hovering)
+        _shown = State(initialValue: !entering)
+    }
 
     private var acknowledged: Bool { annotation.status == .acknowledged }
     private var showLabel: Bool { hovering && PinState.shared.openThread != annotation.id }
@@ -148,6 +157,14 @@ struct ThreadView: View {
                     .foregroundStyle(.white)
                     .frame(width: 16, height: 16)
                     .background(badgeColor, in: .circle)
+                    // The same red dot the pin wears when the agent is waiting on you.
+                    .overlay(alignment: .topTrailing) {
+                        if annotation.needsReply {
+                            Circle().fill(.red).frame(width: 7, height: 7)
+                                .overlay(Circle().strokeBorder(.white, lineWidth: 1))
+                                .offset(x: 2, y: -2)
+                        }
+                    }
                     .contentTransition(.symbolEffect(.replace))
                     Text(statusText).font(Theme.caption).foregroundStyle(.secondary)
                         .contentTransition(.interpolate)
@@ -207,7 +224,7 @@ struct ThreadView: View {
                         return .handled
                     }
                 HStack(spacing: 6) {
-                    PillButton(title: confirmDelete ? "Delete note?" : "Delete", destructive: true) {
+                    PillButton(title: confirmDelete ? "Delete note?" : "Delete", destructive: true, confirming: confirmDelete) {
                         if confirmDelete { onDelete() } else { withAnimation(Theme.quick) { confirmDelete = true } }
                     }
                     Spacer()
@@ -241,7 +258,7 @@ struct ThreadView: View {
     }
 
     private var statusText: String {
-        if annotation.needsReply { return "The agent is waiting for your reply" }
+        if annotation.needsReply { return "Waiting on you" }
         return switch annotation.status ?? .pending {
         case .pending: "Waiting for an agent"
         case .acknowledged: "Agent is on it"
@@ -309,12 +326,15 @@ final class PinBoard {
                 continue
             }
             let style = "\(i + 1)-\((a.status ?? .pending).rawValue)-\(a.thread?.count ?? 0)"
+            var redrawn = false
             if pinStyle[a.id] != style, let stale = pins[a.id] {
                 stale.orderOut(nil)
                 pins[a.id] = nil
+                redrawn = true
             }
             pinStyle[a.id] = style
-            let pin = pins[a.id] ?? makePin(a, number: i + 1)
+            // Only a new note springs in; one that changed status or number just takes its new look.
+            let pin = pins[a.id] ?? makePin(a, number: i + 1, entering: !redrawn)
             pin.place(at: clicked)
             if !pin.isVisible { pin.orderFrontRegardless() }
         }
@@ -326,8 +346,8 @@ final class PinBoard {
     func concealThread() { threadPanel?.alphaValue = 0 }
     func revealThread() { threadPanel?.alphaValue = 1 }
 
-    private func makePin(_ a: Annotation, number: Int) -> PinPanel {
-        let pin = PinPanel(number: number, annotation: a)
+    private func makePin(_ a: Annotation, number: Int, entering: Bool = true) -> PinPanel {
+        let pin = PinPanel(number: number, annotation: a, entering: entering)
         pin.onClick = { [weak self, weak pin] in
             guard let pin else { return }
             let centre = CGPoint(x: pin.frame.minX + PinPanel.margin + Theme.pinSize / 2, y: Geometry.primaryHeight - pin.frame.minY - PinPanel.margin - Theme.pinSize / 2)

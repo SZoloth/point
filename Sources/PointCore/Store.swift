@@ -73,6 +73,8 @@ public final class Store: @unchecked Sendable {
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
             throw StoreError.sqlite("cannot open \(path)")
         }
+        // The app and `point serve` can share one store: a writer waits its turn instead of failing at once.
+        sqlite3_busy_timeout(db, 2000)
         try exec("""
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, url TEXT NOT NULL, json TEXT NOT NULL);

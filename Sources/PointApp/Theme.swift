@@ -80,7 +80,9 @@ struct PressableStyle: ButtonStyle {
 struct PillButton: View {
     let title: String
     var prominent = false
+    /// Grey at rest, like any secondary action; red and filled only while it asks to be confirmed.
     var destructive = false
+    var confirming = false
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
@@ -91,9 +93,11 @@ struct PillButton: View {
                 .contentTransition(.opacity)
                 .padding(.horizontal, 10)
                 .frame(height: 24)
-                .foregroundStyle(!isEnabled ? AnyShapeStyle(.tertiary) : prominent ? AnyShapeStyle(.white) : destructive ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                .fontWeight(destructive && confirming ? .semibold : .medium)
+                .foregroundStyle(!isEnabled ? AnyShapeStyle(.tertiary) : prominent || (destructive && confirming) ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
                 // A disabled primary button goes grey rather than dim blue, so it can't read as ready.
-                .background(prominent && isEnabled ? Color.accentColor : .white.opacity(isEnabled ? 0.08 : 0.05), in: .capsule)
+                .background(destructive && confirming ? Color.red : prominent && isEnabled ? Color.accentColor : .white.opacity(isEnabled ? 0.08 : 0.05), in: .capsule)
+                .animation(Theme.quick, value: confirming)
                 .contentShape(.capsule)
                 .animation(Theme.quick, value: isEnabled)
         }
@@ -132,5 +136,20 @@ struct ToastSymbol: View {
             .symbolEffect(.bounce, value: arrived)
             .onAppear { if !reduceMotion { arrived = true } }
             .accessibilityHidden(true)
+    }
+}
+
+/// A short message with an optional leading symbol, on the shared dark surface.
+struct ToastView: View {
+    let message: String
+    var symbol: String?
+
+    var body: some View {
+        Surface(padding: 10) {
+            HStack(spacing: 8) {
+                if let symbol { ToastSymbol(name: symbol) }
+                Text(message).font(Theme.body).frame(maxWidth: 300, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
