@@ -62,6 +62,17 @@ public enum Inspector {
         return nil
     }
 
+    /// The processes already asked to build their web accessibility tree.
+    /// Captures hit-test off the main thread too, hence the lock.
+    nonisolated(unsafe) private static var webEnabled = Set<pid_t>()
+    private static let webEnabledLock = NSLock()
+
+    /// Every accessibility call without its own limit gives up after this long, so an app that has stopped answering
+    /// costs the hover a moment instead of the system's six seconds per call. Calls that set their own limit keep it.
+    public static func limitWaits(to seconds: Float = 0.5) {
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), seconds)
+    }
+
     /// Most elements a hit chain holds, from the hit outward.
     public static let chainLimit = 24
 
@@ -71,7 +82,11 @@ public enum Inspector {
         guard let owner = windowOwner(at: point, excluding: pid) else { return nil }
         let app = AXUIElementCreateApplication(owner)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        enableWebAccessibility(app)
+        // Once per process is enough; the hover runs this every 30 ms.
+        if !webEnabledLock.withLock({ webEnabled.contains(owner) }) {
+            // Only an app that said yes is skipped from then on; anything else is asked again next time, as before.
+            if enableWebAccessibility(app) == .success { webEnabledLock.withLock { _ = webEnabled.insert(owner) } }
+        }
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
         return hit
@@ -168,7 +183,8 @@ public enum Inspector {
     }
 
     /// Chromium and Electron build their accessibility tree only when asked.
-    public static func enableWebAccessibility(_ app: AXUIElement) {
+    @discardableResult
+    public static func enableWebAccessibility(_ app: AXUIElement) -> AXError {
         AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
 

@@ -50,6 +50,15 @@ import Testing
         #expect(!SelectionGuess.isLocalBuild(bundlePath: nil))
     }
 
+    @Test func otherLocalBuildsCountToo() {
+        // xcodebuild with its own -derivedDataPath, a Tauri or Rust build, and Electron run from a project.
+        #expect(SelectionGuess.isLocalBuild(bundlePath: "/Users/me/code/app/build/Build/Products/Debug/App.app"))
+        #expect(SelectionGuess.isLocalBuild(bundlePath: "/Users/me/code/app/src-tauri/target/release/bundle/macos/App.app"))
+        #expect(SelectionGuess.isLocalBuild(bundlePath: "/Users/me/code/app/target/debug/bundle/macos/App.app"))
+        #expect(SelectionGuess.isLocalBuild(bundlePath: "/Users/me/code/app/node_modules/electron/dist/Electron.app"))
+        #expect(!SelectionGuess.isLocalBuild(bundlePath: "/Applications/Target.app"))
+    }
+
     @Test func noSignalGuessesPull() {
         #expect(SelectionGuess.choice(pageURL: nil, bundlePath: nil, hasSourceTag: false, pointedAtBefore: false) == .pull)
         #expect(SelectionGuess.choice(pageURL: "https://apple.com", bundlePath: "/Applications/Safari.app", hasSourceTag: false, pointedAtBefore: false) == .pull)

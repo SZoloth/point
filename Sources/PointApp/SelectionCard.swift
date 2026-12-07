@@ -112,10 +112,11 @@ struct SelectionCard: View {
     }
 
     private var fields: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // In Both, the two groups sit further apart than a label from its own field.
+        VStack(alignment: .leading, spacing: choice == .both ? 16 : 10) {
             if choice.savesNote {
                 VStack(alignment: .leading, spacing: 6) {
-                    if choice == .both { fieldLabel("Note for your agent") { Circle().fill(Theme.pin).frame(width: 7, height: 7) } }
+                    if choice == .both { fieldLabel(.point) }
                     TextField("What should change?", text: $note, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(Theme.body)
@@ -134,14 +135,9 @@ struct SelectionCard: View {
             }
             if choice.savesPull {
                 VStack(alignment: .leading, spacing: 6) {
-                    if choice == .both {
-                        fieldLabel("Reference") {
-                            Circle()
-                                .strokeBorder(Color(nsColor: OverlayView.pullColor), style: StrokeStyle(lineWidth: 1.25, dash: [2, 1.5]))
-                                .frame(width: 8, height: 8)
-                        }
-                    }
-                    TextField("What do you like? @name files it in a set", text: $reference)
+                    if choice == .both { fieldLabel(.pull) }
+                    // Once sets exist their chips show the @name syntax, so the hint only teaches it before then.
+                    TextField(sets.isEmpty ? "What do you like? @name files it in a set" : "What do you like?", text: $reference)
                         .textFieldStyle(.plain)
                         .font(Theme.body)
                         .focused($focus, equals: .reference)
@@ -159,10 +155,11 @@ struct SelectionCard: View {
         .animation(Theme.quick, value: choice)
     }
 
-    private func fieldLabel<Mark: View>(_ text: String, @ViewBuilder mark: () -> Mark) -> some View {
+    /// In Both, each field is named with the same mark and word as its segment.
+    private func fieldLabel(_ kind: SelectionChoice) -> some View {
         HStack(spacing: 6) {
-            mark().accessibilityHidden(true)
-            Text(text)
+            ChoiceMark(choice: kind)
+            Text(kind == .point ? "Point" : "Pull")
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
@@ -243,7 +240,10 @@ private struct ChoiceControl: View {
                     ForEach(segments, id: \.title) { segment in
                         let selected = choice == segment.choice
                         Button { choice = segment.choice } label: {
-                            Text(segment.title)
+                            HStack(spacing: 5) {
+                                ChoiceMark(choice: segment.choice).opacity(segment.enabled ? 1 : 0.4)
+                                Text(segment.title)
+                            }
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(!segment.enabled ? AnyShapeStyle(.tertiary) : selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -253,6 +253,7 @@ private struct ChoiceControl: View {
                         .disabled(!segment.enabled)
                         .keyboardShortcut(segment.key, modifiers: .command)
                         .accessibilityLabel(segment.title)
+                        .help("\(segment.title)  ⌘\(segment.key.character)")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
@@ -264,5 +265,23 @@ private struct ChoiceControl: View {
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Save as")
+    }
+}
+
+/// The ring's language in small: a solid pin-coloured dot is Point, a dashed teal ring is Pull, Both shows the two.
+/// Every mark sits in the same 8 pt box, so the words after them line up.
+struct ChoiceMark: View {
+    let choice: SelectionChoice
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if choice.savesNote { Circle().fill(Theme.pin).frame(width: 7, height: 7).frame(width: 8, height: 8) }
+            if choice.savesPull {
+                Circle()
+                    .strokeBorder(Color(nsColor: OverlayView.pullColor), style: StrokeStyle(lineWidth: 1.25, dash: [2, 1.5]))
+                    .frame(width: 8, height: 8)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
