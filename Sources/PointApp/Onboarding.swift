@@ -3,13 +3,13 @@ import CoreGraphics
 import SwiftUI
 import PointCapture
 
-/// First launch: pick a pin colour, grant permissions, point at a button and see what an agent
-/// would receive, connect an agent, and get a card. Progress is saved, because granting Screen Recording
+/// First launch: grant permissions, point at a button and see what an agent would receive, connect an
+/// agent, and get a card in a pin colour of your choosing. Progress is saved, because granting Screen Recording
 /// makes macOS reopen the app halfway through.
 @MainActor @Observable
 final class OnboardingModel {
     enum Step: String, CaseIterable {
-        case welcome, permissions, practice, connect, done
+        case permissions, practice, connect, done
     }
 
     /// The practice run, in order: waiting for ⌥⇧A, pointing, writing the note, sent.
@@ -28,15 +28,7 @@ final class OnboardingModel {
         }
     }
 
-    var accessibility = Inspector.isTrusted
-    var screenRecording = CGPreflightScreenCaptureAccess()
-    /// macOS only applies a Screen Recording grant after the app reopens, so once it's been asked
-    /// for and still isn't on, the row offers to reopen Point.
-    /// Point asked for Screen Recording in an earlier launch, so a grant made then should apply now.
-    let screenRecordingAskedBefore = UserDefaults.standard.bool(forKey: "screenRecordingAsked")
-    var screenRecordingAsked = UserDefaults.standard.bool(forKey: "screenRecordingAsked") {
-        didSet { UserDefaults.standard.set(screenRecordingAsked, forKey: "screenRecordingAsked") }
-    }
+    let permissions = PermissionState()
 
     var practice = Practice.idle
     var practiceNote = ""
@@ -65,7 +57,8 @@ final class OnboardingModel {
 
     /// `step` names the step to open on; otherwise it resumes the saved one.
     init(step: Step? = nil) {
-        self.step = step ?? UserDefaults.standard.string(forKey: "onboardingStep").flatMap(Step.init) ?? .welcome
+        // An older build saved "welcome", a step that no longer exists; that setup resumes at permissions.
+        self.step = step ?? UserDefaults.standard.string(forKey: "onboardingStep").flatMap(Step.init) ?? .permissions
     }
 
     static var isComplete: Bool { UserDefaults.standard.bool(forKey: "onboarded") }
@@ -81,11 +74,6 @@ final class OnboardingModel {
     var command: String {
         guard watchToo else { return mcpCommand }
         return mcpCommand + " && claude \"Watch Point for my notes. Fix each one, resolve it with a summary, and ask with point_reply when one is unclear.\""
-    }
-
-    func refreshPermissions() {
-        accessibility = Inspector.isTrusted
-        screenRecording = CGPreflightScreenCaptureAccess()
     }
 
     func go(_ next: Step) {
@@ -155,7 +143,6 @@ struct OnboardingView: View {
 
     @ViewBuilder private var content: some View {
         switch model.step {
-        case .welcome: WelcomeStep()
         case .permissions: PermissionsStep(model: model)
         case .practice: PracticeStep(model: model)
         case .connect: ConnectStep(model: model)
@@ -170,13 +157,10 @@ struct OnboardingView: View {
             }
             Spacer()
             switch model.step {
-            case .welcome:
-                PillButton(title: "Get started", prominent: true) { model.go(.permissions) }
-                    .keyboardShortcut(.defaultAction)
             case .permissions:
                 PillButton(title: "Continue", prominent: true) { model.go(.practice) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!model.accessibility)
+                    .disabled(!model.permissions.accessibility)
             case .practice:
                 if model.practice != .sent {
                     PillButton(title: "Skip") { model.go(.connect) }
@@ -201,8 +185,7 @@ struct OnboardingView: View {
 
     private var previous: OnboardingModel.Step? {
         switch model.step {
-        case .welcome, .done: nil
-        case .permissions: .welcome
+        case .permissions, .done: nil
         case .practice: .permissions
         case .connect: .practice
         }
@@ -225,70 +208,64 @@ private struct StepTitle: View {
     }
 }
 
-private struct WelcomeStep: View {
-    var palette = PinPalette.shared
+/// What Point may do, shared by setup and the window that opens when Point is reopened.
+@MainActor @Observable
+final class PermissionState {
+    var accessibility = Inspector.isTrusted
+    var screenRecording = CGPreflightScreenCaptureAccess()
+    /// macOS only applies a Screen Recording grant after the app reopens, so once it's been asked
+    /// for and still isn't on, the row offers to reopen Point.
+    /// Point asked for Screen Recording in an earlier launch, so a grant made then should apply now.
+    let screenRecordingAskedBefore = UserDefaults.standard.bool(forKey: "screenRecordingAsked")
+    var screenRecordingAsked = UserDefaults.standard.bool(forKey: "screenRecordingAsked") {
+        didSet { UserDefaults.standard.set(screenRecordingAsked, forKey: "screenRecordingAsked") }
+    }
 
-    /// Opening the custom editor folds the description away to make room.
-    private var editing: Bool { palette.choice == .custom }
-
-    var body: some View {
-        VStack(spacing: 14) {
-            HeroPin(color: palette.color)
-                .scaleEffect(editing ? 0.7 : 1)
-                .frame(height: editing ? 64 : 90)
-                .padding(.bottom, editing ? 0 : 6)
-            Text("Point").font(.system(size: 28, weight: .semibold))
-            if !editing {
-                Text("Point at anything on your Mac, say what's wrong, and your coding agent gets the note.")
-                    .font(Theme.body)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 320)
-                    .transition(.opacity)
-            }
-            VStack(spacing: 10) {
-                Text("Pick a pin colour").font(Theme.caption.weight(.medium)).foregroundStyle(.secondary)
-                PinColorPicker()
-            }
-            .padding(.top, 22)
-        }
-        .padding(.top, 12)
-        .frame(maxWidth: .infinity)
-        .animation(.spring(duration: 0.35, bounce: 0.2), value: editing)
+    func refresh() {
+        accessibility = Inspector.isTrusted
+        screenRecording = CGPreflightScreenCaptureAccess()
     }
 }
 
-/// The welcome pin: a big numbered pin that lands with a spring and sends out one ripple.
-private struct HeroPin: View {
-    let color: Color
-    @State private var landed = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// The Accessibility and Screen Recording rows.
+struct PermissionRows: View {
+    let state: PermissionState
+    let onRelaunch: () -> Void
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(color.opacity(0.5), lineWidth: 2)
-                .frame(width: 60, height: 60)
-                .scaleEffect(landed ? 1.9 : 1)
-                .opacity(landed ? 0 : 0.8)
-            Text("1")
-                .font(.system(size: 26, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .frame(width: 60, height: 60)
-                .background(color, in: .circle)
-                .overlay(Circle().strokeBorder(.white, lineWidth: 3))
-                .shadow(color: color.opacity(0.5), radius: 14, y: 6)
-                .scaleEffect(landed ? 1 : 0.5)
-                .offset(y: landed ? 0 : -14)
-                .opacity(landed ? 1 : 0)
+        VStack(spacing: 0) {
+            PermissionRow(title: "Accessibility", detail: "To see which element you click", granted: state.accessibility,
+                          action: PillButton(title: "Allow…") { Inspector.requestTrust() })
+            Divider().opacity(0.5)
+            PermissionRow(title: "Screen Recording",
+                          // Once asked, the grant only applies after a reopen, and Settings stays a click away
+                          // in case the request was dismissed.
+                          detail: state.screenRecordingAsked && !state.screenRecording
+                              ? "Allow Point in [System Settings](point-settings:), then reopen."
+                              : "Optional. To attach a picture of it",
+                          granted: state.screenRecording,
+                          action: screenRecordingAction)
         }
-        .frame(width: 90, height: 90)
-        .onAppear {
-            guard !reduceMotion else { landed = true; return }
-            withAnimation(.spring(duration: 0.6, bounce: 0.4).delay(0.1)) { landed = true }
+        .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
+        // The link only opens Settings. Clearing the entry from here could erase a grant made since this launch,
+        // which a running Point can't see until it reopens.
+        .environment(\.openURL, OpenURLAction { _ in
+            if let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(settings)
+            }
+            return .handled
+        })
+    }
+
+    @ViewBuilder private var screenRecordingAction: some View {
+        if state.screenRecordingAsked {
+            PillButton(title: "Reopen Point", action: onRelaunch)
+        } else {
+            PillButton(title: "Allow…") {
+                state.screenRecordingAsked = true
+                Inspector.requestScreenRecording()
+            }
         }
-        .accessibilityHidden(true)
     }
 }
 
@@ -297,60 +274,24 @@ private struct PermissionsStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            StepTitle(title: "Let Point see what you point at")
-            VStack(spacing: 0) {
-                row("Accessibility", detail: "To see which element you click", granted: model.accessibility) {
-                    PillButton(title: "Allow…") { Inspector.requestTrust() }
-                }
-                Divider().opacity(0.5)
-                row("Screen Recording",
-                    // Once asked, the grant only applies after a reopen, and Settings stays a click away
-                    // in case the request was dismissed.
-                    detail: model.screenRecordingAsked && !model.screenRecording
-                        ? "Allow Point in [System Settings](point-settings:), then reopen."
-                        : "Optional. To attach a picture of it",
-                    granted: model.screenRecording) {
-                    if model.screenRecordingAsked {
-                        PillButton(title: "Reopen Point", action: model.onRelaunch)
-                    } else {
-                        PillButton(title: "Allow…") {
-                            model.screenRecordingAsked = true
-                            Inspector.requestScreenRecording()
-                        }
-                    }
-                }
-            }
-            .background(.white.opacity(0.05), in: .rect(cornerRadius: Theme.innerRadius, style: .continuous))
+            StepTitle(title: "Point", detail: "Point at anything on your Mac, say what's wrong, and your coding agent gets the note.")
+            PermissionRows(state: model.permissions, onRelaunch: model.onRelaunch)
             Text("Point sends nothing anywhere. An agent you connect may send notes and pictures to its model provider.")
                 .font(Theme.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .environment(\.openURL, OpenURLAction { _ in
-            if model.screenRecordingAskedBefore {
-                // Still not allowed after a reopen: the entry in Settings belongs to an earlier build
-                // or was turned down, so clear it and ask afresh.
-                Inspector.requestScreenRecording(clearingStale: true)
-            } else {
-                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-            }
-            return .handled
-        })
         // Settings is another app, so check every second while this step is up.
         .task {
             while !Task.isCancelled {
-                model.refreshPermissions()
+                model.permissions.refresh()
                 try? await Task.sleep(for: .seconds(1))
             }
         }
     }
-
-    private func row(_ title: String, detail: String, granted: Bool, @ViewBuilder action: () -> some View) -> some View {
-        PermissionRow(title: title, detail: detail, granted: granted, action: action())
-    }
 }
 
-private struct PermissionRow<Action: View>: View {
+struct PermissionRow<Action: View>: View {
     let title: String
     let detail: String
     let granted: Bool
@@ -413,7 +354,7 @@ private struct PracticeStep: View {
         case .writing:
             Text("Say what you'd change, then press Return.").font(Theme.body).foregroundStyle(.secondary)
         case .sent:
-            NotePreview(note: model.practiceNote, withPicture: model.screenRecording)
+            NotePreview(note: model.practiceNote, withPicture: model.permissions.screenRecording)
                 .transition(.opacity.combined(with: .offset(y: 6)))
         }
     }
@@ -577,12 +518,18 @@ private struct CardStep: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
-            MembershipCard(color: PinPalette.shared.color)
-            if burst { Confetti(colors: [PinPalette.shared.color, .white, PinPalette.shared.color.opacity(0.6), .yellow]) }
+        VStack(spacing: 18) {
+            ZStack {
+                MembershipCard(color: PinPalette.shared.color)
+                if burst { Confetti(colors: [PinPalette.shared.color, .white, PinPalette.shared.color.opacity(0.6), .yellow]) }
+            }
+            VStack(spacing: 10) {
+                Text("Pick a pin colour").font(Theme.caption.weight(.medium)).foregroundStyle(.secondary)
+                PinColorPicker()
+            }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 36)
+        .padding(.top, 18)
         .onAppear { if !reduceMotion { burst = true } }
         // Take the confetti away once it has fallen, so its timeline stops drawing.
         .task {

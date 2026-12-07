@@ -28,10 +28,8 @@ public enum Inspector {
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
 
-    /// A Screen Recording grant only applies after Point reopens, so `clearingStale` is only safe when
-    /// Point has reopened since it last asked: by then a working grant would already show.
-    public static func requestScreenRecording(clearingStale: Bool = false) {
-        if clearingStale, !CGPreflightScreenCaptureAccess() { clearStaleGrant("ScreenCapture") }
+    /// A Screen Recording grant only applies after Point reopens.
+    public static func requestScreenRecording() {
         _ = CGRequestScreenCaptureAccess()
     }
 
