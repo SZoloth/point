@@ -16,9 +16,6 @@ final class ToolbarModel {
     var onCopy: () -> Bool = { false }
     var openIDs: () -> [String] = { [] }
     var onClear: ([String]) -> Void = { _ in }
-    /// A webhook is set and waits for you to send, rather than sending every change.
-    var canSend = false
-    var onSend: () -> Void = {}
     var onClose: () -> Void = {}
 }
 
@@ -43,10 +40,6 @@ struct Toolbar: View {
                 withAnimation(Theme.quick) { model.copied = true }
             }
             .disabled(model.count == 0)
-            if model.canSend {
-                icon("paperplane", help: "Send notes to the webhook") { model.onSend() }
-                    .disabled(model.count == 0)
-            }
             if model.confirmingClear {
                 PillButton(title: "Clear \(noteCount(model.clearing.count))?", destructive: true, confirming: true) {
                     model.onClear(model.clearing)

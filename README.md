@@ -13,11 +13,12 @@ Requires macOS 15 or later.
 ```sh
 git clone https://github.com/SZoloth/point && cd point
 scripts/build-app.sh            # builds dist/Point.app
+rm -rf /Applications/Point.app   # quit Point first; replace the whole app, never copy over it
 cp -R dist/Point.app /Applications/
 open /Applications/Point.app
 ```
 
-The first time Point opens, a short setup asks for Accessibility (and, optionally, Screen Recording for screenshots), lets you practise one note, and connects Claude Code. Point itself sends nothing anywhere; an agent you connect may send notes and pictures to its model provider.
+The first time Point opens, a short setup asks for Accessibility (and, optionally, Screen Recording for screenshots), lets you practise one note, connects Claude Code, and ends by letting you pick your pin colour. Point itself sends nothing anywhere; an agent you connect may send notes and pictures to its model provider.
 
 Later, open Point again from Finder or Spotlight to bring back the setup window with the shortcut and permissions. It's also the way in if a full menu bar hides Point's icon.
 
@@ -49,7 +50,6 @@ ln -sf /Applications/Point.app/Contents/MacOS/point /usr/local/bin/point
 | Right-click | Stop selecting |
 | ⌥⇧C | Copy every open note as Markdown |
 | ⌥⇧P | Start selecting with Pull chosen, whatever Point would guess (see below) |
-| ⌥⇧D | Dial the web element under the pointer (see below) |
 
 While you point, a toolbar in the bottom-right corner shows how many notes are open. Its buttons hide the pins, copy the notes as Markdown for pasting into a chat, clear them all (it asks first), and stop pointing. Point never touches your clipboard unless you ask it to.
 
@@ -76,12 +76,6 @@ Annotation id: ann_62a80390acdf
 The MCP tools return notes in this form too, with the person's replies as `Reply:` lines and the agent's as `Agent:` lines.
 
 An agent mostly needs five MCP tools: `point_get_all_pending` (every open note), `point_watch_annotations` (wait for the next one), `point_get_screenshot`, `point_reply` and `point_resolve`. The rest (sessions, `point_acknowledge`, `point_dismiss`, and the pull tools) follow Agentation's API. `point_watch_annotations` blocks until you pin something or reply to a note the agent already has, so an agent can run in a loop and pick up notes and answers as you make them.
-
-## Dial: tune a web page's CSS with sliders
-
-Point at an element in a web page you're building in Chrome and press ⌥⇧D. Point finds the CSS rules that style it and turns each number they set (padding, gap, radius, font size, line height and the like) into a slider. Dragging changes the page as you go. **Save** writes the new values into the stylesheet or the page's `<style>` block they came from; **Esc** puts the page back. **Parent** moves to the element around the one you pointed at.
-
-Dial needs Chrome's **View › Developer › Allow JavaScript from Apple Events**, and macOS asks once whether Point may control Chrome. It writes only to local files (`file://` pages), and only when it finds exactly one rule with that selector and one declaration of the property; anything else is copied to the clipboard as Markdown for your agent. Shorthands with several values (`padding: 8px 12px`) and pages served from a dev server aren't covered yet. It works on pages, not on other Mac apps: macOS doesn't let one app restyle another.
 
 ## Pull: grab someone else's UI as a reference
 
@@ -153,17 +147,11 @@ Notes and pulls live in `~/.point/store.db` and screenshots in `~/.point/shots/`
 
 Every request except `GET /health` needs `Authorization: Bearer <token>`. Point creates the token on first start in `~/.point/token` (mode 0600; with `POINT_STORE` set it is `<store file>.token` instead), and `point mcp` and the other commands read it from there. To use another token, for example for a server on another machine, set `POINT_TOKEN` for both the server and the client. Browsers are refused unless their exact origin is listed in `POINT_CORS_ORIGINS` (comma-separated, such as `http://localhost:5173`), and they still need the token. With `curl`: `curl -H "Authorization: Bearer $(cat ~/.point/token)" http://127.0.0.1:4848/pending`.
 
-Point itself sends nothing anywhere unless you set a webhook, which receives your notes' text and details (screenshots stay on your Mac; only their file paths go). An agent you connect may send notes and pictures to its model provider.
+Point itself sends nothing anywhere. An agent you connect may send notes and pictures to its model provider.
 
 ## Webhooks
 
-Set a URL under **Webhook → Set URL…** in the menu bar menu, and Point posts your notes there as JSON in the same format as [Agentation's webhooks](https://www.agentation.com/webhooks), so a receiver written for Agentation works unchanged. Every request carries `annotation.add`, `annotation.update`, `annotation.delete`, `annotations.clear` or `submit` in its `event` field.
-
-- With **Send every change automatically** on, each new, edited, resolved or deleted note goes out as it happens, and the toolbar's Clear sends `annotations.clear`.
-- With it off, nothing goes out until you press the toolbar's paper plane or **Send open notes now**, which sends one `submit` holding every open note and the same Markdown Copy gives.
-- **Copy detail → Clear notes after copying or sending** dismisses the notes you hand off, whether you copy them or send them.
-
-Network errors, timeouts, 429 and 5xx answers are retried three times with backoff, honouring `Retry-After`. Every attempt carries the same `X-Point-Delivery-Id` (also sent as `X-Agentation-Delivery-Id`), so a receiver can drop duplicates. Pending deliveries live in memory and are lost if Point quits. Replies in a thread aren't sent.
+`point serve` with `POINT_WEBHOOK_URL` set posts the note changes that server handles in Agentation's webhook format, retrying network errors, timeouts, 429 and 5xx answers. The app no longer sends webhooks, and notes made in the app don't reach a separately running `point serve`.
 
 ## Point and Agentation side by side
 

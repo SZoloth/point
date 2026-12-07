@@ -3,7 +3,7 @@ import PointCore
 import SwiftUI
 
 /// `Point --render-states <folder>` draws every user-facing surface (selection card, hover chip, pins, thread, toolbar,
-/// dock, toasts, note editor, onboarding, welcome, Dial, colour picker) in its main states to PNGs at 2x, then quits. It touches no store, permission or screen, so a review can look at every state without driving the app.
+/// dock, toasts, note editor, onboarding, welcome, colour picker) in its main states to PNGs at 2x, then quits. It touches no store, permission or screen, so a review can look at every state without driving the app.
 @MainActor
 enum StateRender {
     /// Settings the drawn views write as a side effect.
@@ -63,12 +63,11 @@ enum StateRender {
         return a
     }
 
-    private static func toolbar(count: Int, waiting: Int = 0, hidden: Bool = false, canSend: Bool = false, confirming: Bool = false) -> ToolbarModel {
+    private static func toolbar(count: Int, waiting: Int = 0, hidden: Bool = false, confirming: Bool = false) -> ToolbarModel {
         let m = ToolbarModel()
         m.count = count
         m.waiting = waiting
         m.pinsHidden = hidden
-        m.canSend = canSend
         if confirming {
             m.clearing = (0..<count).map { "n\($0)" }
             m.confirmingClear = true
@@ -76,31 +75,10 @@ enum StateRender {
         return m
     }
 
-    private static func dial(edited: Bool, saving: Bool = false, empty: Bool = false) -> DialModel {
-        let json = """
-        {"element":"button.save-btn","rules":[
-          {"id":"r1","selector":".save-btn","source":{"kind":"file","href":"http://localhost:3000/styles/profile.css"},
-           "props":[{"name":"padding-top","value":"8px","number":8,"unit":"px"},{"name":"border-radius","value":"6px","number":6,"unit":"px"},
-                    {"name":"opacity","value":"1","number":1,"unit":""},{"name":"font-size","value":"0.875rem","number":0.875,"unit":"rem"}]},
-          {"id":"r2","selector":".btn","source":{"kind":"file","href":"http://localhost:3000/styles/base.css"},
-           "props":[{"name":"gap","value":"12px","number":12,"unit":"px"}]}]}
-        """
-        let model = DialModel()
-        let text = empty ? "{\"element\":\"div.card\",\"rules\":[]}" : json
-        guard let pick = try? JSONDecoder().decode(DialPick.self, from: Data(text.utf8)) else { fail("bad Dial sample") }
-        model.load(pick)
-        if edited, let rule = model.rules.first, rule.props.count > 1 {
-            model.set(rule, rule.props[0], 20)
-            model.set(rule, rule.props[1], 14)
-        }
-        model.saving = saving
-        return model
-    }
-
     private static func welcome(granted: Bool, warnings: [String] = []) -> WelcomeModel {
         let m = WelcomeModel()
-        m.accessibility = granted
-        m.screenRecording = granted
+        m.permissions.accessibility = granted
+        m.permissions.screenRecording = granted
         m.warnings = warnings
         m.mcpCommand = "claude mcp add --transport http point http://127.0.0.1:4848/mcp"
         return m
@@ -117,8 +95,8 @@ enum StateRender {
     /// plain list of its items with the same titles, not the menu itself.
     private static var menuList: some View {
         let rows: [(String, String)] = [
-            ("Start pointing", "⌥⇧A"), ("Start pulling", "⌥⇧P"), ("Dial the web element under the pointer", "⌥⇧D"),
-            ("Copy notes as Markdown (3)", "⌥⇧C"), ("Copy detail ›", ""), ("Webhook ›", ""), ("Hide pins", ""), ("Pulls (2) ›", ""), ("-", ""),
+            ("Start pointing", "⌥⇧A"), ("Start pulling", "⌥⇧P"), 
+            ("Copy notes as Markdown (3)", "⌥⇧C"), ("Hide pins", ""), ("Pulls (2) ›", ""), ("-", ""),
             ("Padding is too tight here", ""), ("Agents connect at http://127.0.0.1:4848", ""), ("Setup and permissions…", ""), ("-", ""), ("Quit Point", "⌘Q"),
         ]
         return VStack(alignment: .leading, spacing: 0) {
@@ -168,7 +146,7 @@ enum StateRender {
             ("thread-acknowledged", thread(note(status: .acknowledged))),
             ("thread-resolved", thread(note(status: .resolved, thread: chat))),
             ("toolbar-0-notes", toolbarView(toolbar(count: 0))),
-            ("toolbar-3-notes", toolbarView(toolbar(count: 3, canSend: true))),
+            ("toolbar-3-notes", toolbarView(toolbar(count: 3))),
             ("toolbar-3-waiting", toolbarView(toolbar(count: 3, waiting: 1))),
             ("toolbar-pins-hidden", toolbarView(toolbar(count: 3, hidden: true))),
             ("toolbar-confirm-clear", toolbarView(toolbar(count: 3, confirming: true))),
@@ -176,24 +154,18 @@ enum StateRender {
             ("dock-with-sets", dock(["buttons", "checkout"])),
             ("toast-message", AnyView(ToastView(message: "Copied 3 notes.").fixedSize())),
             ("toast-success", AnyView(ToastView(message: "Your agent fixed its first note.", symbol: "checkmark.circle.fill").fixedSize())),
-            ("toast-long", AnyView(ToastView(message: "Saved to profile.css. Copied 1 change Point couldn't write: the rule appears twice in base.css.", symbol: nil).fixedSize())),
             ("card-practice", practiceCard()),
             ("pending-marker", AnyView(PendingMarker(number: MarkerNumber()))),
-            ("onboarding-1-welcome", AnyView(onboarding(.welcome))),
-            ("onboarding-2-permissions", AnyView(onboarding(.permissions))),
-            ("onboarding-2-permissions-asked", AnyView(onboarding(.permissions) { $0.screenRecordingAsked = false })),
-            ("onboarding-3-practice-idle", AnyView(onboarding(.practice))),
-            ("onboarding-3-practice-writing", AnyView(onboarding(.practice) { $0.practice = .writing })),
-            ("onboarding-3-practice-sent", AnyView(onboarding(.practice) { $0.practice = .sent; $0.practiceNote = "Padding is too tight here"; $0.screenRecording = true })),
-            ("onboarding-4-connect", AnyView(onboarding(.connect))),
-            ("onboarding-4-connect-connected", AnyView(onboarding(.connect) { $0.agentName = "claude-code"; $0.watchToo = true })),
-            ("onboarding-5-card", AnyView(onboarding(.done))),
-            ("welcome-permissions-needed", AnyView(WelcomeView(model: welcome(granted: false)))),
+            ("onboarding-1-permissions", AnyView(onboarding(.permissions))),
+            ("onboarding-1-permissions-asked", AnyView(onboarding(.permissions) { $0.permissions.screenRecording = false; $0.permissions.screenRecordingAsked = true })),
+            ("onboarding-2-practice-idle", AnyView(onboarding(.practice))),
+            ("onboarding-2-practice-writing", AnyView(onboarding(.practice) { $0.practice = .writing })),
+            ("onboarding-2-practice-sent", AnyView(onboarding(.practice) { $0.practice = .sent; $0.practiceNote = "Padding is too tight here"; $0.permissions.screenRecording = true })),
+            ("onboarding-3-connect", AnyView(onboarding(.connect))),
+            ("onboarding-3-connect-connected", AnyView(onboarding(.connect) { $0.agentName = "claude-code"; $0.watchToo = true })),
+            ("onboarding-4-card", AnyView(onboarding(.done))),
+            ("welcome-permissions-needed", AnyView(WelcomeView(model: { let m = welcome(granted: false); m.permissions.screenRecordingAsked = false; return m }()))),
             ("welcome-granted", AnyView(WelcomeView(model: welcome(granted: true, warnings: ["Point's server couldn't start on port 4848."])))),
-            ("dial-sliders", AnyView(DialPanel(model: dial(edited: false)))),
-            ("dial-edited", AnyView(DialPanel(model: dial(edited: true)))),
-            ("dial-saving", AnyView(DialPanel(model: dial(edited: true, saving: true)))),
-            ("dial-no-rules", AnyView(DialPanel(model: dial(edited: false, empty: true)))),
             ("pin-color-picker", AnyView(Surface { PinColorPicker() })),
             ("menu-bar-items", AnyView(menuList)),
         ]
