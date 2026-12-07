@@ -71,6 +71,16 @@ public struct HSB: Equatable, Codable, Sendable {
         return self
     }
 
+    /// The same hue made light enough to read as text on a dark surface of luminance `background`: brighter first,
+    /// then less saturated. The pin itself stays darker so its white number reads; this is for words drawn in its colour.
+    public func legible(onLuminance background: Double, ratio: Double = 4.5) -> HSB {
+        let need = ratio * (background + 0.05) - 0.05
+        if luminance >= need { return self }
+        let brighter = search(lo: b, hi: 1, lowest: true) { HSB(h: h, s: s, b: $0) } accept: { $0.luminance >= need }
+        if brighter.luminance >= need { return brighter }
+        return search(lo: 0, hi: s) { HSB(h: h, s: $0, b: 1) } accept: { $0.luminance >= need }
+    }
+
     /// Binary search over one channel for the value closest to the original end that `accept` allows.
     private func search(lo: Double, hi: Double, lowest: Bool = false, make: (Double) -> HSB, accept: (HSB) -> Bool) -> HSB {
         var lo = lo, hi = hi

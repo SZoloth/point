@@ -35,10 +35,15 @@ public enum SelectionGuess {
         return localHosts.contains(host) || localSuffixes.contains { host.hasSuffix($0) }
     }
 
-    /// An app run from a local build: its bundle sits in Xcode's DerivedData or SwiftPM's .build folder.
+    /// Where builds land: Xcode (its own DerivedData, or any -derivedDataPath), SwiftPM, Rust and Tauri, and Electron
+    /// run from a project.
+    static let localBuildMarks = ["/DerivedData/", "/.build/", "/Build/Products/", "/target/debug/", "/target/release/",
+                                  "/node_modules/electron/dist/"]
+
+    /// An app run from a local build: its bundle sits in one of the folders above.
     public static func isLocalBuild(bundlePath: String?) -> Bool {
         guard let bundlePath else { return false }
-        return bundlePath.contains("/DerivedData/") || bundlePath.contains("/.build/")
+        return localBuildMarks.contains { bundlePath.contains($0) }
     }
 
     /// Point if any signal says it is your own work, otherwise Pull. Never Both.

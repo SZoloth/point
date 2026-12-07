@@ -16,6 +16,8 @@ struct Target: Equatable {
     var canStep = false
     /// ⌘ is held and picked something other than what hovering alone would.
     var pierced = false
+    /// ⌘ is held, so Tab would be ⌘Tab: the chip leaves its tab key out.
+    var commandHeld = false
 
     static func == (a: Target, b: Target) -> Bool {
         let sameElement = switch (a.element, b.element) {
@@ -24,7 +26,7 @@ struct Target: Equatable {
         default: false
         }
         return a.frame == b.frame && a.name == b.name && a.choice == b.choice && a.flippable == b.flippable
-            && a.canStep == b.canStep && a.pierced == b.pierced && sameElement
+            && a.canStep == b.canStep && a.pierced == b.pierced && a.commandHeld == b.commandHeld && sameElement
     }
 }
 
@@ -89,6 +91,9 @@ final class OverlayView: NSView {
     var onStep: ((Bool) -> Void)?
     /// A modifier key went down or up: ⌘ looks through wrappers.
     var onModifiers: (() -> Void)?
+    /// Return: pick what is outlined, as a click on it would, so ↑ / ↓ and the pick all stay on the keyboard.
+    var onPickOutlined: (() -> Void)?
+
     /// What a drag centred on this point (global top-left) would save.
     var bandChoice: ((CGPoint) -> SelectionChoice)?
     static let dragThreshold: CGFloat = 8
@@ -114,9 +119,12 @@ final class OverlayView: NSView {
     private static let chipFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let verbFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
     private static let capFont = NSFont.systemFont(ofSize: 10, weight: .medium)
+    /// The widest the verb and name may run; a longer name is shortened in the middle.
+    private static let chipTextMax: CGFloat = 320
+    /// The chip's black at 85% over a light page, for picking text colours that read on it.
+    private static let chipLuminance = 0.02
 
-    override init(frame: NSRect) {
-        let scale = NSScreen.main?.backingScaleFactor ?? 2
+    init(frame: NSRect, scale: CGFloat = NSScreen.main?.backingScaleFactor ?? 2) {
         tabCap = KeyCap("tab", font: Self.capFont, scale: scale)
         stepCap = KeyCap("↑↓", font: Self.capFont, scale: scale)
         commandCap = KeyCap("⌘", font: Self.capFont, scale: scale)
@@ -128,7 +136,6 @@ final class OverlayView: NSView {
         chip.backgroundColor = NSColor.black.withAlphaComponent(0.85).cgColor
         chip.cornerRadius = 9
         chip.cornerCurve = .continuous
-        chipText.truncationMode = .middle
         chipText.contentsScale = scale
         chip.addSublayer(chipText)
         [commandCap, tabCap, stepCap].forEach { chip.addSublayer($0.layer) }
@@ -235,9 +242,12 @@ final class OverlayView: NSView {
         case 48: onFlip?()
         case 126: onStep?(true)
         case 125: onStep?(false)
+        case 36, 76: onPickOutlined?()
         default: super.keyDown(with: event)
         }
     }
+
+    override func rightMouseDown(with event: NSEvent) { onCancel?() }
 
     override func flagsChanged(with event: NSEvent) {
         onModifiers?()
@@ -262,11 +272,19 @@ final class OverlayView: NSView {
         let pull = target.choice == .pull
         let accent = pull ? Self.pullColor : NSColor(Theme.pin)
         let r = window.convertFromScreen(Geometry.toAppKit(target.frame)).insetBy(dx: -2, dy: -2)
-        let text = NSMutableAttributedString(string: pull ? "Pull" : "Point", attributes: [.font: Self.verbFont, .foregroundColor: accent])
-        text.append(NSAttributedString(string: " · " + target.name, attributes: [.font: Self.chipFont, .foregroundColor: NSColor.white]))
-        let textWidth = min(ceil(text.size().width), 320)
+        // The pin colour is kept dark for its white number, too dark to read as words on the chip: the verb takes a lighter
+        // tint of the same hue.
+        let verbColor = pull ? accent : NSColor(PinPalette.shared.hsb.legible(onLuminance: Self.chipLuminance).color)
+        let verb = NSAttributedString(string: pull ? "Pull" : "Point", attributes: [.font: Self.verbFont, .foregroundColor: verbColor])
+        let room = Self.chipTextMax - verb.size().width
+        func tail(_ name: String) -> NSAttributedString {
+            NSAttributedString(string: " · " + name, attributes: [.font: Self.chipFont, .foregroundColor: NSColor.white])
+        }
+        let text = NSMutableAttributedString(attributedString: verb)
+        text.append(tail(ChipText.middleTruncated(target.name) { tail($0).size().width <= room }))
+        let textWidth = ceil(text.size().width)
         // Left to right: ⌘ when it picked this, the name, then tab and ↑↓ for what the keyboard can still do.
-        let showCommand = target.pierced, showTab = target.flippable, showStep = target.canStep
+        let showCommand = target.pierced, showTab = target.flippable && !target.commandHeld, showStep = target.canStep
         var x: CGFloat = 8
         if showCommand { x += commandCap.width + 6 }
         let textX = x
@@ -405,6 +423,8 @@ final class AnnotateMode {
     private var modifierMonitor: Any?
     /// Hidden for a capture or a card: the mode is on, but nothing is being hovered.
     private(set) var isSuspended = false
+    /// A card is open for you to write in. Esc in another app then belongs to that app.
+    var cardOpen: () -> Bool = { false }
 
     func enter() {
         guard !isActive else { return }
@@ -412,15 +432,22 @@ final class AnnotateMode {
         isSuspended = false
         pointed = pointedBundles()
         for screen in NSScreen.screens {
-            let view = OverlayView(frame: .zero)
+            let view = OverlayView(frame: .zero, scale: screen.backingScaleFactor)
             view.onMove = { [weak self] p in self?.hover(p) }
             view.onClick = { [weak self] p in
                 guard let self else { return }
                 // A move still waiting out the throttle must not leave the click with an outline from before it.
                 trailing = nil
                 lastHit = Date()
-                evaluate(p)
+                // A click inside the outline saves what is outlined, even if the hand drifted onto a smaller element
+                // within it: hit-testing again there would undo the ↑ steps you took.
+                if !(hovered.map { $0.target.frame.insetBy(dx: -2, dy: -2).contains(p) } ?? false) { evaluate(p) }
                 onPick?(p, pickChoice(at: p), outlinedElement(at: p))
+            }
+            view.onPickOutlined = { [weak self] in
+                guard let self, !exclusive, !isSuspended, let h = hovered else { return }
+                let p = CGPoint(x: h.target.frame.midX, y: h.target.frame.midY)
+                onPick?(p, h.target.choice, h.target.element)
             }
             view.onRegion = { [weak self] r, choice in self?.onRegion?(r, choice) }
             view.onCancel = { [weak self] in self?.exit() }
@@ -435,7 +462,12 @@ final class AnnotateMode {
         }
         escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard e.keyCode == 53 else { return }
-            MainActor.assumeIsolated { self?.exit() }
+            MainActor.assumeIsolated {
+                // With a card open, Esc in another app belongs to that app, not to the note you are writing.
+                // During a capture it still stops selecting.
+                guard let self, !self.cardOpen() else { return }
+                self.exit()
+            }
         }
         modifierMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] _ in
             MainActor.assumeIsolated { self?.modifiersChanged() }
@@ -478,8 +510,11 @@ final class AnnotateMode {
         isSuspended = false
         flip = false
         hovered = nil
+        // A note just saved in a new app makes it one you have pointed at, so the next guess there is Point.
+        pointed = pointedBundles()
         panels.forEach { $0.orderFrontRegardless() }
-        panels.first?.makeKey()
+        let mouse = NSEvent.mouseLocation
+        (panels.first { $0.frame.contains(mouse) } ?? panels.first)?.makeKey()
         views.forEach { $0.target = nil }
     }
 
@@ -643,7 +678,7 @@ final class AnnotateMode {
         // ⌘ shows its key only when it found something other than hovering alone would.
         let normal = walk.raw.elements[min(HitPath.defaultIndex(walk.raw.nodes), walk.raw.elements.count - 1)]
         let target = Target(frame: frame, name: name, choice: resolve(guess), element: element,
-                            canStep: HitPath.canStep(chain.nodes), pierced: pierced && !CFEqual(element, normal))
+                            canStep: HitPath.canStep(chain.nodes), pierced: pierced && !CFEqual(element, normal), commandHeld: command)
         hovered = (target, guess, walk)
         views.forEach { $0.target = target }
     }

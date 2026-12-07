@@ -52,6 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Bumped by each pick and whenever selecting stops, so a result from an older capture is dropped.
     private var captureGeneration = 0
     private static let captureBudget: TimeInterval = 1.5
+    /// The picture's trip into the card: short, because it happens on every selection, all day.
+    private static let cardFlight: TimeInterval = 0.24
     private var board: PinBoard!
     private var editor: FloatingPanel?
     private var marker: NSPanel?
@@ -76,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let webhook = WebhookSender(log: { log($0) })
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        Inspector.limitWaits()
         do {
             store = try Store()
         } catch {
@@ -103,6 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return Target(frame: rect, name: "\(OnboardingModel.practiceTitle) · \(OnboardingModel.practiceSource)", flippable: false)
         }
         mode.pointedBundles = { [weak self] in (try? self?.store.pointedBundleIds()) ?? [] }
+        mode.cardOpen = { [weak self] in self?.editorDraft != nil }
         PinState.shared.onPinHover = { [weak self] in self?.mode.clearHover() }
         mode.onExit = { [weak self] in
             guard let self else { return }
@@ -401,6 +405,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Pressed while selecting, each key either stops or, if the other one started it, switches over.
     private func toggleSelecting(forced: SelectionChoice?) {
         if mode.isActive {
+            // A card is open: the key brings it back rather than throwing away what you are writing in it.
+            if mode.isSuspended, !mode.exclusive, let editor, editorDraft != nil {
+                NSApp.activate()
+                editor.makeKey()
+                return
+            }
             if mode.exclusive || mode.forced == forced {
                 mode.exit()
                 return
@@ -781,11 +791,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let cardFrame = panel.frame(at: d.anchor)
         // What you selected lifts off the screen and lands in the card. Without a picture, the card grows from where you clicked.
         let anchor: UnitPoint = image == nil ? FloatingPanel.anchor(of: NSPoint(x: d.anchor.x, y: Geometry.primaryHeight - d.anchor.y), in: cardFrame) : .topLeading
-        PullFlight.fly(image, from: Geometry.toAppKit(frame), to: cardImageRect(in: cardFrame, size: d.imageSize), radius: (0, Theme.innerRadius)) { [weak self, weak panel] in
+        // The card takes your typing at once, still unseen, so the first letters typed during the flight aren't lost.
+        panel.place(cardFrame)
+        panel.presence.shown = false
+        panel.ignoresMouseEvents = true
+        panel.orderFrontRegardless()
+        panel.makeKey()
+        PullFlight.fly(image, from: Geometry.toAppKit(frame), to: cardImageRect(in: cardFrame, size: d.imageSize), radius: (0, Theme.innerRadius),
+                       duration: Self.cardFlight) { [weak self, weak panel] in
             guard let self, let panel, editor === panel else { return }
-            panel.place(cardFrame)
             panel.present(from: anchor)
-            panel.makeKey()
         }
     }
 
@@ -1243,6 +1258,7 @@ func log(_ s: String) { FileHandle.standardError.write(Data("[point] \(s)\n".utf
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+MainActor.assumeIsolated { StateRender.runIfAsked() }
 let delegate = AppDelegate()
 app.delegate = delegate
 app.run()
