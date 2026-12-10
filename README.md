@@ -161,7 +161,7 @@ Point itself sends nothing anywhere. An agent you connect may send notes and pic
 | Finds elements through | The DOM and React fiber tree | The macOS Accessibility API |
 | Source location | React component tree | `file:line` from the `.point()` modifier in SwiftUI |
 | Install in your app | Required | Optional (only for exact source lines) |
-| Agent connection | MCP, HTTP, webhooks | MCP, HTTP, server-sent events, webhooks |
+| Agent connection | MCP, HTTP, webhooks | MCP, HTTP, server-sent events; webhooks from `point serve` only |
 
 ## Credits
 
